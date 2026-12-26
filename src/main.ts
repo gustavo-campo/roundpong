@@ -1,0 +1,875 @@
+import './style.css';
+import {
+  BALL_MAX_SPEED,
+  BALL_RADIUS,
+  COURT_HEIGHT,
+  COURT_WIDTH,
+  PADDLE_SPEED,
+  PADDLE_WIDTH,
+  TICK_RATE,
+  UNIVERSAL_COLOR,
+  ZONE_BOOST_COLOR,
+  ZONE_COLS,
+  ZONE_ROWS,
+  ZONE_SLOW_COLOR,
+  clamp,
+  paddleHeightForSide,
+  paddleX,
+  zoneBounds,
+  type Direction,
+  type GameState,
+} from '../shared/simulation';
+import { MAX_BOTS, type ClientMessage, type PlayerView, type RoomView, type ServerMessage } from '../shared/protocol';
+
+const WS_URL =
+  (import.meta.env.VITE_WS_URL as string | undefined) ??
+  `ws://${location.hostname || '127.0.0.1'}:3000`;
+
+function el<T extends HTMLElement>(id: string): T {
+  const node = document.getElementById(id);
+  if (!node) throw new Error(`Missing element #${id}`);
+  return node as T;
+}
+
+/** Write text only when it changes, so per-tick HUD updates touch no DOM. */
+function setText(node: HTMLElement, text: string): void {
+  if (node.textContent !== text) node.textContent = text;
+}
+
+const menuEl = el<HTMLElement>('menu');
+const lobbyEl = el<HTMLElement>('lobby');
+const gameEl = el<HTMLElement>('game');
+
+const nameInput = el<HTMLInputElement>('name');
+const codeInput = el<HTMLInputElement>('code');
+const createBtn = el<HTMLButtonElement>('create');
+const joinBtn = el<HTMLButtonElement>('join');
+const menuError = el<HTMLParagraphElement>('menu-error');
+
+const roomCodeEl = el<HTMLElement>('room-code');
+const leftList = el<HTMLUListElement>('left-list');
+const rightList = el<HTMLUListElement>('right-list');
+const readyBtn = el<HTMLButtonElement>('ready');
+const startBtn = el<HTMLButtonElement>('start');
+const botsRow = el<HTMLElement>('bots-row');
+const botsInput = el<HTMLInputElement>('bots');
+const botsBtn = el<HTMLButtonElement>('bots-btn');
+const lobbyStatus = el<HTMLParagraphElement>('lobby-status');
+const lobbyError = el<HTMLParagraphElement>('lobby-error');
+
+const leftNamesEl = el<HTMLElement>('left-names');
+const rightNamesEl = el<HTMLElement>('right-names');
+const scoreEl = el<HTMLElement>('score');
+const gameStatus = el<HTMLParagraphElement>('game-status');
+const gameError = el<HTMLParagraphElement>('game-error');
+const againBtn = el<HTMLButtonElement>('again');
+const canvas = el<HTMLCanvasElement>('court');
+// Opaque court and lower composition latency.
+const ctx = canvas.getContext('2d', { alpha: false, desynchronized: true })!;
+
+let ws: WebSocket | null = null;
+let playerId = '';
+let room: RoomView | null = null;
+let state: GameState | null = null;
+let screen: 'menu' | 'lobby' | 'game' = 'menu';
+
+function showScreen(next: 'menu' | 'lobby' | 'game'): void {
+  screen = next;
+  menuEl.classList.toggle('hidden', next !== 'menu');
+  lobbyEl.classList.toggle('hidden', next !== 'lobby');
+  gameEl.classList.toggle('hidden', next !== 'game');
+}
+
+function connect(): Promise<WebSocket> {
+  return new Promise((resolve, reject) => {
+    const socket = new WebSocket(WS_URL);
+    socket.addEventListener('open', () => resolve(socket), { once: true });
+    socket.addEventListener('error', () => reject(new Error('Cannot connect to the game server.')), {
+      once: true,
+    });
+    socket.addEventListener('message', (event) => {
+      let msg: ServerMessage;
+      try {
+        msg = JSON.parse(String(event.data)) as ServerMessage;
+      } catch {
+        return;
+      }
+      handleServerMessage(msg);
+    });
+    socket.addEventListener('close', () => {
+      if (ws === socket) {
+        ws = null;
+        resetInput();
+        room = null;
+        state = null;
+        resetSnapshots();
+        showScreen('menu');
+        menuError.textContent = 'Connection lost.';
+      }
+    });
+  });
+}
+
+let connecting: Promise<WebSocket> | null = null;
+
+async function ensureSocket(): Promise<WebSocket> {
+  if (ws && ws.readyState === WebSocket.OPEN) return ws;
+  // Share one connection attempt, so a double click cannot open two sockets.
+  if (!connecting) {
+    connecting = connect().finally(() => {
+      connecting = null;
+    });
+  }
+  ws = await connecting;
+  return ws;
+}
+
+function send(message: ClientMessage): void {
+  if (ws && ws.readyState === WebSocket.OPEN) {
+    ws.send(JSON.stringify(message));
+  }
+}
+
+function myPlayer(): PlayerView | undefined {
+  return room?.players.find((p) => p.id === playerId);
+}
+
+function handleServerMessage(msg: ServerMessage): void {
+  switch (msg.type) {
+    case 'joined':
+      playerId = msg.playerId;
+      room = msg.room;
+      cacheRoomLookup();
+      state = null;
+      resetSnapshots();
+      menuError.textContent = '';
+      lobbyError.textContent = '';
+      renderLobby();
+      showScreen('lobby');
+      return;
+
+    case 'room':
+      room = msg.room;
+      cacheRoomLookup();
+      if (room.phase === 'lobby') {
+        state = null;
+        resetSnapshots();
+        resetInput();
+        lobbyError.textContent = '';
+        gameError.textContent = '';
+        renderLobby();
+        showScreen('lobby');
+      } else {
+        updateHud();
+      }
+      return;
+
+    case 'state':
+      state = msg.state;
+      pushSnapshot(msg.state);
+      if (screen !== 'game') showScreen('game');
+      updateHud();
+      // Re-check the touch direction as the paddle moves toward the finger.
+      pushInput();
+      return;
+
+    case 'error':
+      if (screen === 'menu') menuError.textContent = msg.message;
+      else if (screen === 'lobby') lobbyError.textContent = msg.message;
+      else gameError.textContent = msg.message;
+      return;
+  }
+}
+
+function renderLobby(): void {
+  if (!room) return;
+  roomCodeEl.textContent = room.code;
+  leftList.replaceChildren();
+  rightList.replaceChildren();
+
+  for (const player of room.players) {
+    const li = document.createElement('li');
+    const name = document.createElement('span');
+    name.className = 'player-name';
+    const swatch = document.createElement('span');
+    swatch.className = 'swatch';
+    swatch.style.background = player.color;
+    const label = document.createElement('span');
+    label.textContent = player.name + (player.id === playerId ? ' (you)' : '');
+    name.append(swatch, label);
+    const tags = document.createElement('span');
+    tags.className = 'tag';
+    const parts: string[] = [];
+    if (player.isHost) parts.push('host');
+    if (player.isBot) parts.push('AI');
+    else if (player.ready) parts.push('ready');
+    tags.textContent = parts.join(' · ');
+    li.append(name, tags);
+    (player.side === 'left' ? leftList : rightList).append(li);
+  }
+
+  const me = myPlayer();
+  const left = room.players.filter((p) => p.side === 'left');
+  const right = room.players.filter((p) => p.side === 'right');
+  const isHost = Boolean(me?.isHost);
+
+  readyBtn.textContent = me?.ready ? 'Cancel ready' : 'Ready';
+  readyBtn.disabled = !me;
+  readyBtn.classList.toggle('hidden', isHost);
+  startBtn.disabled = !(isHost && left.length > 0 && right.length > 0);
+
+  botsRow.classList.toggle('hidden', !isHost);
+  botsInput.max = String(MAX_BOTS);
+  if (isHost && document.activeElement !== botsInput) {
+    botsInput.value = String(room.players.filter((p) => p.isBot).length);
+  }
+
+  if (isHost) {
+    lobbyStatus.textContent =
+      'You are the host. Players are split between both sides automatically. Add AI players to test alone, then press Start match.';
+  } else {
+    const host = room.players.find((p) => p.isHost);
+    lobbyStatus.textContent = host
+      ? `Waiting for ${host.name} to start the match.`
+      : 'Waiting for the host.';
+  }
+}
+
+function updateHud(): void {
+  if (!room) return;
+  const left = room.players.filter((p) => p.side === 'left').map((p) => p.name);
+  const right = room.players.filter((p) => p.side === 'right').map((p) => p.name);
+  setText(leftNamesEl, left.join(', '));
+  setText(rightNamesEl, right.join(', '));
+
+  if (!state) return;
+  const s = state;
+  setText(scoreEl, `Sets ${s.sets.left} - ${s.sets.right} | Points ${s.points.left} - ${s.points.right}`);
+
+  const me = myPlayer();
+  const isHost = Boolean(me?.isHost);
+  // The host can end the match at any time, or go back to the lobby after it.
+  againBtn.classList.toggle('hidden', !isHost);
+  setText(againBtn, s.phase === 'matchOver' ? 'Back to lobby' : 'End match');
+  const myPaddle = s.paddles.find((p) => p.playerId === playerId);
+  const frozen = myPaddle ? myPaddle.frozenCrossings : 0;
+  const inverted = myPaddle ? myPaddle.invertedCrossings : 0;
+  const effectNote =
+    (frozen > 0 ? ` Your paddle is frozen for ${frozen} more centre-line crossings.` : '') +
+    (inverted > 0 ? ` Your controls are reversed for ${inverted} more centre-line crossings.` : '');
+
+  if (s.phase === 'matchOver') {
+    const winners = s.winner === 'left' ? left : right;
+    setText(
+      gameStatus,
+      `${winners.join(', ') || s.winner} wins the match!` +
+        (isHost ? ' Press Back to lobby for a new match.' : ' Waiting for the host.'),
+    );
+  } else if (s.phase === 'setOver') {
+    const winners = s.setWinner === 'left' ? left : right;
+    setText(gameStatus, `${winners.join(', ') || s.setWinner} wins the set. Next set starts soon...`);
+  } else if (me) {
+    let status: string;
+    if (s.ball.kind === 'demon') {
+      status = `Demon ball! Do not return the red ball. Let it bounce off the back wall. Use Up and Down arrows (or W/S) to move freely. You are on the ${me.side} side.`;
+    } else if (s.ball.kind === 'ice') {
+      status = `Ice ball! Do not return the light blue ball. If your paddle touches it, your paddle freezes for 3 centre-line crossings. Use Up and Down arrows (or W/S) to move freely. You are on the ${me.side} side.`;
+    } else if (s.ball.kind === 'mirror') {
+      status = `Mirror ball! Do not return the purple ball. If your paddle touches it, your controls are reversed for a turn (3 centre-line crossings) or until a point is lost. Use Up and Down arrows (or W/S) to move freely. You are on the ${me.side} side.`;
+    } else if (s.ball.kind === 'universal') {
+      status = `Universal ball! Any paddle can return the gold ball. Use Up and Down arrows (or W/S) to move freely. You are on the ${me.side} side.`;
+    } else {
+      status =
+        s.responder === playerId
+          ? `You must return the ball! Its colour matches your paddle. Use Up and Down arrows (or W/S) to move freely. You are on the ${me.side} side.`
+          : `Each time the ball crosses the centre line it changes colour and picks a random paddle that must return it. Use Up and Down arrows (or W/S) to move freely. You are on the ${me.side} side.`;
+    }
+    setText(gameStatus, status + effectNote);
+  }
+}
+
+// ---------- Input ----------
+
+const held = new Set<string>();
+let lastSentDir: Direction = 0;
+// Touch control: the court Y under the finger. Null when no finger is down.
+let touchY: number | null = null;
+let touchPointer: number | null = null;
+/** The paddle ignores a finger that is this close to its center, so it does not shake. */
+const TOUCH_DEADZONE = 16;
+
+function currentDir(): Direction {
+  const up = held.has('ArrowUp') || held.has('KeyW');
+  const down = held.has('ArrowDown') || held.has('KeyS');
+  if (up !== down) return up ? -1 : 1;
+  if (touchY !== null) {
+    const paddle = state?.paddles.find((p) => p.playerId === playerId);
+    if (paddle) {
+      if (touchY < paddle.y - TOUCH_DEADZONE) return -1;
+      if (touchY > paddle.y + TOUCH_DEADZONE) return 1;
+    }
+  }
+  return 0;
+}
+
+function pushInput(): void {
+  const dir = currentDir();
+  if (dir !== lastSentDir) {
+    lastSentDir = dir;
+    send({ type: 'input', dir });
+  }
+}
+
+function resetInput(): void {
+  held.clear();
+  touchY = null;
+  touchPointer = null;
+  if (lastSentDir !== 0) {
+    lastSentDir = 0;
+    send({ type: 'input', dir: 0 });
+  }
+}
+
+window.addEventListener('keydown', (event) => {
+  if (event.target instanceof HTMLInputElement) return;
+  if (screen !== 'game') return;
+  if (event.code === 'ArrowUp' || event.code === 'ArrowDown' || event.code === 'KeyW' || event.code === 'KeyS') {
+    event.preventDefault();
+    held.add(event.code);
+    pushInput();
+  }
+});
+
+window.addEventListener('keyup', (event) => {
+  if (held.delete(event.code)) pushInput();
+});
+
+window.addEventListener('blur', () => resetInput());
+
+/** Touch Y in court pixels. */
+function courtY(clientY: number): number {
+  const rect = canvas.getBoundingClientRect();
+  if (rect.height <= 0) return COURT_HEIGHT / 2;
+  return clamp(((clientY - rect.top) * COURT_HEIGHT) / rect.height, 0, COURT_HEIGHT);
+}
+
+canvas.addEventListener('pointerdown', (event) => {
+  if (event.pointerType !== 'touch' || screen !== 'game') return;
+  event.preventDefault();
+  touchPointer = event.pointerId;
+  touchY = courtY(event.clientY);
+  canvas.setPointerCapture(event.pointerId);
+  pushInput();
+});
+
+canvas.addEventListener('pointermove', (event) => {
+  if (event.pointerId !== touchPointer) return;
+  event.preventDefault();
+  touchY = courtY(event.clientY);
+  pushInput();
+});
+
+function endTouch(event: PointerEvent): void {
+  if (event.pointerId !== touchPointer) return;
+  touchPointer = null;
+  touchY = null;
+  pushInput();
+}
+
+canvas.addEventListener('pointerup', endTouch);
+canvas.addEventListener('pointercancel', endTouch);
+
+// ---------- Drawing ----------
+
+interface Snapshot {
+  state: GameState;
+  time: number;
+}
+
+interface FramePair {
+  from: Snapshot;
+  to: Snapshot;
+  /** 0 draws `from`, 1 draws `to`. */
+  t: number;
+  /** True when the two snapshots cannot be blended (teleport, phase change). */
+  snap: boolean;
+}
+
+// Short trail behind the ball. Points fade out with age, so the trail also
+// disappears when the ball stops.
+const TRAIL_LIFE_MS = 100;
+const MAX_TRAIL_POINTS = 16;
+
+interface TrailPoint {
+  x: number;
+  y: number;
+  color: string;
+  time: number;
+}
+
+const ballTrail: TrailPoint[] = [];
+
+// Paddle trails: shorter and fainter than the ball trail.
+const PADDLE_TRAIL_LIFE_MS = 80;
+const MAX_PADDLE_TRAIL_POINTS = 10;
+const PADDLE_TRAIL_ALPHA = 0.14;
+
+interface PaddleTrailPoint {
+  y: number;
+  time: number;
+}
+
+const paddleTrails = new Map<string, PaddleTrailPoint[]>();
+
+/** Same colour with an alpha value, for the trail gradient. */
+function trailColor(color: string, alpha: number): string {
+  if (color.startsWith('#')) {
+    const hex = color.slice(1);
+    const full = hex.length === 3 ? hex.replace(/./g, (ch) => ch + ch) : hex;
+    const n = parseInt(full, 16);
+    return `rgba(${(n >> 16) & 255}, ${(n >> 8) & 255}, ${n & 255}, ${alpha})`;
+  }
+  return color.replace(/\)\s*$/, ` / ${alpha})`);
+}
+
+const snapshots: Snapshot[] = [];
+/** Draw this many ms behind the newest state so two snapshots always bracket the frame. */
+const INTERPOLATION_DELAY_MS = 45;
+const MAX_SNAPSHOTS = 8;
+const MS_PER_TICK = 1000 / TICK_RATE;
+/** If the tick clock falls this far behind the local clock, move it forward once. */
+const TICK_CLOCK_RESYNC_MS = 250;
+
+/**
+ * Local time minus simulation tick time. Snapshot times come from the tick
+ * count, so snapshots sit exactly 1/60 s apart even when packets arrive in a
+ * burst. Drawing then follows an even clock instead of the network jitter.
+ */
+let tickClockOffset: number | null = null;
+
+/** Forget the buffered states (new room, new match, lost connection). */
+function resetSnapshots(): void {
+  snapshots.length = 0;
+  tickClockOffset = null;
+  ballTrail.length = 0;
+  paddleTrails.clear();
+}
+
+function pushSnapshot(next: GameState): void {
+  const now = performance.now();
+  const tickTime = next.tick * MS_PER_TICK;
+  const last = snapshots[snapshots.length - 1];
+  if (tickClockOffset === null || !last || next.tick < last.state.tick) {
+    // First state of the stream, or the tick count restarted with a new match.
+    tickClockOffset = now - tickTime;
+  } else if (now - tickClockOffset - INTERPOLATION_DELAY_MS > tickTime + TICK_CLOCK_RESYNC_MS) {
+    // The stream stalled for a while: catch up instead of drawing stale states.
+    tickClockOffset = now - tickTime;
+  }
+  snapshots.push({ state: next, time: tickTime });
+  while (snapshots.length > MAX_SNAPSHOTS) snapshots.shift();
+}
+
+function pickFrame(now: number): FramePair | null {
+  if (snapshots.length === 0 || tickClockOffset === null) return null;
+  const renderTime = now - tickClockOffset - INTERPOLATION_DELAY_MS;
+  while (snapshots.length > 2 && snapshots[1].time <= renderTime) snapshots.shift();
+
+  const from = snapshots[0];
+  const to = snapshots[Math.min(1, snapshots.length - 1)];
+  if (renderTime <= from.time || to === from) {
+    return { from, to: from, t: 0, snap: true };
+  }
+
+  const span = to.time - from.time;
+  const t = span > 0 ? Math.min(1, (renderTime - from.time) / span) : 1;
+  return { from, to, t, snap: shouldSnap(from, to) };
+}
+
+/** Positions jump on new serves, points and set resets. Blend only continuous motion. */
+function shouldSnap(from: Snapshot, to: Snapshot): boolean {
+  if (from.state.phase !== to.state.phase) return true;
+  if (from.state.paddles.length !== to.state.paddles.length) return true;
+
+  // Use the simulation ticks, not the arrival times: states that arrive in a
+  // burst are still one tick apart, so they must blend instead of snapping.
+  const gap = Math.max(0, to.state.tick - from.state.tick) / TICK_RATE;
+  const dx = to.state.ball.x - from.state.ball.x;
+  const dy = to.state.ball.y - from.state.ball.y;
+  const maxBall = BALL_MAX_SPEED * gap * 1.5 + 8;
+  if (dx * dx + dy * dy > maxBall * maxBall) return true;
+
+  const maxPaddle = PADDLE_SPEED * gap * 1.5 + 8;
+  for (let i = 0; i < to.state.paddles.length; i++) {
+    if (Math.abs(to.state.paddles[i].y - from.state.paddles[i].y) > maxPaddle) return true;
+  }
+  return false;
+}
+
+// Room lookup caches. They are rebuilt only when the room or the DPR changes,
+// not on every frame.
+const LABEL_FONT = '600 16px system-ui, sans-serif';
+const LABEL_COLOR = '#cbd5e1';
+const LABEL_PAD = 4;
+
+interface LabelSprite {
+  canvas: HTMLCanvasElement;
+  /** Size in logical court pixels. */
+  width: number;
+  height: number;
+  ascent: number;
+}
+
+const playerColors = new Map<string, string>();
+const labelSprites = new Map<string, LabelSprite>();
+const measureCtx = document.createElement('canvas').getContext('2d')!;
+
+/** Render a name once to its own small canvas; each frame only copies the image. */
+function makeLabelSprite(text: string): LabelSprite {
+  measureCtx.font = LABEL_FONT;
+  const metrics = measureCtx.measureText(text);
+  const ascent = Math.ceil(metrics.actualBoundingBoxAscent || 12);
+  const descent = Math.ceil(metrics.actualBoundingBoxDescent || 4);
+  const width = Math.ceil(metrics.width) + LABEL_PAD * 2;
+  const height = ascent + descent + LABEL_PAD * 2;
+
+  const sprite = document.createElement('canvas');
+  sprite.width = Math.max(1, Math.round(width * viewDpr));
+  sprite.height = Math.max(1, Math.round(height * viewDpr));
+  const c = sprite.getContext('2d')!;
+  c.setTransform(viewDpr, 0, 0, viewDpr, 0, 0);
+  c.font = LABEL_FONT;
+  c.fillStyle = LABEL_COLOR;
+  c.fillText(text, LABEL_PAD, LABEL_PAD + ascent);
+  return { canvas: sprite, width, height, ascent };
+}
+
+function cacheRoomLookup(): void {
+  playerColors.clear();
+  labelSprites.clear();
+  for (const player of room?.players ?? []) {
+    playerColors.set(player.id, player.color);
+    labelSprites.set(player.id, makeLabelSprite(player.name));
+  }
+}
+
+// Static court, drawn once on an offscreen canvas at device resolution.
+let viewDpr = 1;
+const background = document.createElement('canvas');
+
+function setupCanvas(): void {
+  viewDpr = Math.min(window.devicePixelRatio || 1, 2);
+  canvas.width = Math.round(COURT_WIDTH * viewDpr);
+  canvas.height = Math.round(COURT_HEIGHT * viewDpr);
+  ctx.setTransform(viewDpr, 0, 0, viewDpr, 0, 0);
+
+  background.width = canvas.width;
+  background.height = canvas.height;
+  const bg = background.getContext('2d')!;
+  bg.setTransform(viewDpr, 0, 0, viewDpr, 0, 0);
+  bg.fillStyle = '#0b1220';
+  bg.fillRect(0, 0, COURT_WIDTH, COURT_HEIGHT);
+
+  // Center dashed line.
+  bg.save();
+  bg.strokeStyle = 'rgba(148, 163, 184, 0.4)';
+  bg.lineWidth = 3;
+  bg.setLineDash([12, 16]);
+  bg.beginPath();
+  bg.moveTo(COURT_WIDTH / 2, 0);
+  bg.lineTo(COURT_WIDTH / 2, COURT_HEIGHT);
+  bg.stroke();
+  bg.restore();
+}
+
+window.addEventListener('resize', () => {
+  const dpr = Math.min(window.devicePixelRatio || 1, 2);
+  if (dpr !== viewDpr) {
+    setupCanvas();
+    cacheRoomLookup();
+  }
+});
+
+function draw(now: number): void {
+  requestAnimationFrame(draw);
+  if (!state || screen !== 'game') return;
+
+  const frame = pickFrame(now);
+  if (!frame) return;
+  const { from, to, snap } = frame;
+  const t = snap ? 1 : frame.t;
+  const s = to.state;
+  const prev = from.state;
+
+  ctx.drawImage(background, 0, 0, COURT_WIDTH, COURT_HEIGHT);
+
+  // Active speed zone: a shaded cell of the invisible ZONE_COLS x ZONE_ROWS
+  // grid. The grid covers only the centre of the court, between the paddle
+  // columns. Blue speeds the ball up by 20%, green slows it down by 20%.
+  if (s.zone) {
+    const { left, right } = zoneBounds(s);
+    const cellW = (right - left) / ZONE_COLS;
+    const cellH = COURT_HEIGHT / ZONE_ROWS;
+    const zx = left + s.zone.col * cellW;
+    const zy = s.zone.row * cellH;
+    const zoneColor = s.zone.kind === 'boost' ? ZONE_BOOST_COLOR : ZONE_SLOW_COLOR;
+    const pulse = 0.75 + 0.25 * Math.sin(now / 150);
+    ctx.fillStyle = trailColor(zoneColor, 0.3 * pulse);
+    ctx.fillRect(zx, zy, cellW, cellH);
+    ctx.strokeStyle = trailColor(zoneColor, 0.95 * pulse);
+    ctx.lineWidth = 3;
+    ctx.strokeRect(zx + 1.5, zy + 1.5, cellW - 3, cellH - 3);
+  }
+
+  // Paddles, each one in its player's colour and column. Paddles that do not
+  // have to respond are dimmed; the responder gets a light outline.
+  ctx.strokeStyle = '#f8fafc';
+  ctx.lineWidth = 2;
+  if (snap) paddleTrails.clear();
+  for (let i = 0; i < s.paddles.length; i++) {
+    const paddle = s.paddles[i];
+    const before = prev.paddles[i];
+    const y = before ? before.y + (paddle.y - before.y) * t : paddle.y;
+    const height = paddleHeightForSide(s, paddle.side);
+    const x = paddleX(paddle.side, paddle.column);
+    const active = s.responder === paddle.playerId;
+    const color = playerColors.get(paddle.playerId) ?? paddle.color;
+
+    // Subtle trail behind the paddle: one gradient strip from the oldest recent
+    // position to the paddle. It never overlaps itself, so its alpha stays
+    // steady and the trail cannot flicker.
+    let trail = paddleTrails.get(paddle.playerId);
+    if (!trail) {
+      trail = [];
+      paddleTrails.set(paddle.playerId, trail);
+    }
+    while (trail.length > 0 && now - trail[0].time > PADDLE_TRAIL_LIFE_MS) trail.shift();
+    const oldest = trail[0];
+    if (oldest && Math.abs(y - oldest.y) > 1) {
+      const top = Math.min(oldest.y, y) - height / 2;
+      const bottom = Math.max(oldest.y, y) + height / 2;
+      const grad = ctx.createLinearGradient(0, oldest.y, 0, y);
+      grad.addColorStop(0, trailColor(color, 0));
+      grad.addColorStop(1, trailColor(color, PADDLE_TRAIL_ALPHA));
+      ctx.globalAlpha = 1;
+      ctx.fillStyle = grad;
+      ctx.fillRect(x + 3, top, PADDLE_WIDTH - 6, bottom - top);
+    }
+    const lastTrail = trail[trail.length - 1];
+    if (!lastTrail || Math.abs(lastTrail.y - y) > 0.3) {
+      trail.push({ y, time: now });
+      while (trail.length > MAX_PADDLE_TRAIL_POINTS) trail.shift();
+    }
+
+    const specialBall = s.ball.kind === 'demon' || s.ball.kind === 'ice' || s.ball.kind === 'mirror';
+    const dimmed = specialBall || (s.responder !== null && !active);
+    ctx.globalAlpha = dimmed ? 0.3 : 1;
+    ctx.fillStyle = color;
+    ctx.fillRect(x, y - height / 2, PADDLE_WIDTH, height);
+    if (active) ctx.strokeRect(x - 1, y - height / 2 - 1, PADDLE_WIDTH + 2, height + 2);
+    // A frozen paddle gets a light blue ice cover.
+    if (paddle.frozenCrossings > 0) {
+      ctx.globalAlpha = 0.85;
+      ctx.fillStyle = 'rgba(125, 211, 252, 0.45)';
+      ctx.fillRect(x, y - height / 2, PADDLE_WIDTH, height);
+      ctx.strokeStyle = '#e0f2fe';
+      ctx.lineWidth = 2;
+      ctx.strokeRect(x - 1, y - height / 2 - 1, PADDLE_WIDTH + 2, height + 2);
+      ctx.strokeStyle = '#f8fafc';
+    }
+    // A paddle with reversed controls gets a purple outline.
+    if (paddle.invertedCrossings > 0) {
+      ctx.globalAlpha = 0.85;
+      ctx.strokeStyle = '#c084fc';
+      ctx.lineWidth = 2;
+      ctx.strokeRect(x - 1, y - height / 2 - 1, PADDLE_WIDTH + 2, height + 2);
+      ctx.strokeStyle = '#f8fafc';
+    }
+
+    // Name label: pre-rendered text, copied as an image each frame.
+    const label = labelSprites.get(paddle.playerId);
+    if (label) {
+      const tx = paddle.side === 'left' ? x + PADDLE_WIDTH + 8 : x - 8;
+      const ty = Math.min(COURT_HEIGHT - 8, Math.max(20, y - height / 2 - 8));
+      const dx = paddle.side === 'left' ? tx - LABEL_PAD : tx - label.width + LABEL_PAD;
+      ctx.drawImage(label.canvas, dx, ty - label.ascent - LABEL_PAD, label.width, label.height);
+    }
+  }
+  ctx.globalAlpha = 1;
+
+  // Ball, in the colour of the paddle that must respond.
+  const bx = prev.ball.x + (s.ball.x - prev.ball.x) * t;
+  const by = prev.ball.y + (s.ball.y - prev.ball.y) * t;
+
+  // Trail: last positions of the ball, older points smaller and fainter.
+  if (snap) ballTrail.length = 0;
+  while (ballTrail.length > 0 && now - ballTrail[0].time > TRAIL_LIFE_MS) ballTrail.shift();
+  for (const point of ballTrail) {
+    const k = 1 - (now - point.time) / TRAIL_LIFE_MS;
+    ctx.globalAlpha = 0.35 * k;
+    ctx.fillStyle = point.color;
+    ctx.beginPath();
+    ctx.arc(point.x, point.y, BALL_RADIUS * (0.35 + 0.5 * k), 0, Math.PI * 2);
+    ctx.fill();
+  }
+  ctx.globalAlpha = 1;
+  const lastPoint = ballTrail[ballTrail.length - 1];
+  if (!lastPoint || Math.abs(lastPoint.x - bx) > 0.5 || Math.abs(lastPoint.y - by) > 0.5) {
+    ballTrail.push({ x: bx, y: by, color: s.ball.color || '#f8fafc', time: now });
+    while (ballTrail.length > MAX_TRAIL_POINTS) ballTrail.shift();
+  }
+
+  // Special balls (demon, ice, mirror): a pulsing halo in the ball colour,
+  // then a turning ring of long spikes with a dark edge. The mirror ball has
+  // spikes too, so all three stand out from the normal ball.
+  const specialKind =
+    s.ball.kind === 'demon' || s.ball.kind === 'ice' || s.ball.kind === 'mirror' ? s.ball.kind : null;
+  if (specialKind) {
+    const rgb = specialKind === 'demon' ? '239, 68, 68' : specialKind === 'ice' ? '125, 211, 252' : '192, 132, 252';
+    const pulse = 0.5 + 0.5 * Math.sin(now / 160);
+    const haloRadius = BALL_RADIUS + 14 + pulse * 8;
+    const glow = ctx.createRadialGradient(bx, by, BALL_RADIUS * 0.4, bx, by, haloRadius);
+    glow.addColorStop(0, `rgba(${rgb}, ${0.55 + pulse * 0.25})`);
+    glow.addColorStop(0.6, `rgba(${rgb}, ${0.25 + pulse * 0.15})`);
+    glow.addColorStop(1, `rgba(${rgb}, 0)`);
+    ctx.fillStyle = glow;
+    ctx.beginPath();
+    ctx.arc(bx, by, haloRadius, 0, Math.PI * 2);
+    ctx.fill();
+
+    const spikeCount = 10;
+    const spin = now / 180;
+    const outer = BALL_RADIUS + 9 + pulse * 2;
+    ctx.beginPath();
+    for (let i = 0; i < spikeCount * 2; i++) {
+      const radius = i % 2 === 0 ? outer : BALL_RADIUS - 1;
+      const angle = spin + (i * Math.PI) / spikeCount;
+      const sx = bx + Math.cos(angle) * radius;
+      const sy = by + Math.sin(angle) * radius;
+      if (i === 0) ctx.moveTo(sx, sy);
+      else ctx.lineTo(sx, sy);
+    }
+    ctx.closePath();
+    ctx.fillStyle = specialKind === 'demon' ? '#ef4444' : specialKind === 'ice' ? '#38bdf8' : '#c084fc';
+    ctx.fill();
+    ctx.strokeStyle = specialKind === 'demon' ? '#450a0a' : specialKind === 'ice' ? '#075985' : '#3b0764';
+    ctx.lineWidth = 1.5;
+    ctx.stroke();
+  }
+
+  // Universal ball (gold): a soft glow behind the ball.
+  if (s.ball.kind === 'universal') {
+    const glow = ctx.createRadialGradient(bx, by, BALL_RADIUS * 0.5, bx, by, BALL_RADIUS + 16);
+    glow.addColorStop(0, 'rgba(250, 204, 21, 0.55)');
+    glow.addColorStop(1, 'rgba(250, 204, 21, 0)');
+    ctx.fillStyle = glow;
+    ctx.beginPath();
+    ctx.arc(bx, by, BALL_RADIUS + 16, 0, Math.PI * 2);
+    ctx.fill();
+  }
+
+  ctx.fillStyle = s.ball.color || '#f8fafc';
+  ctx.beginPath();
+  ctx.arc(bx, by, BALL_RADIUS, 0, Math.PI * 2);
+  ctx.fill();
+
+  if (s.ball.kind === 'universal') {
+    // A broken ring that turns around the universal ball.
+    const spin = now / 300;
+    ctx.strokeStyle = '#fde68a';
+    ctx.lineWidth = 2.5;
+    ctx.lineCap = 'round';
+    ctx.beginPath();
+    ctx.arc(bx, by, BALL_RADIUS + 7, spin, spin + Math.PI * 0.85);
+    ctx.stroke();
+    ctx.beginPath();
+    ctx.arc(bx, by, BALL_RADIUS + 7, spin + Math.PI, spin + Math.PI * 1.3);
+    ctx.stroke();
+    ctx.lineCap = 'butt';
+  } else if (s.ball.kind === 'demon') {
+    ctx.strokeStyle = '#450a0a';
+    ctx.lineWidth = 2;
+    ctx.stroke();
+  } else if (s.ball.kind === 'ice') {
+    ctx.strokeStyle = '#e0f2fe';
+    ctx.lineWidth = 2;
+    ctx.stroke();
+  } else if (s.ball.kind === 'mirror') {
+    // Mirror ball (purple): two small arrows inside the ball, one up and one down.
+    ctx.strokeStyle = '#f5f3ff';
+    ctx.lineWidth = 2;
+    ctx.lineCap = 'round';
+    ctx.beginPath();
+    ctx.moveTo(bx, by - 1);
+    ctx.lineTo(bx, by - 7.5);
+    ctx.moveTo(bx - 3, by - 4.5);
+    ctx.lineTo(bx, by - 7.5);
+    ctx.lineTo(bx + 3, by - 4.5);
+    ctx.moveTo(bx, by + 1);
+    ctx.lineTo(bx, by + 7.5);
+    ctx.moveTo(bx - 3, by + 4.5);
+    ctx.lineTo(bx, by + 7.5);
+    ctx.lineTo(bx + 3, by + 4.5);
+    ctx.stroke();
+    ctx.lineCap = 'butt';
+    ctx.strokeStyle = '#581c87';
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.arc(bx, by, BALL_RADIUS, 0, Math.PI * 2);
+    ctx.stroke();
+  }
+}
+
+setupCanvas();
+requestAnimationFrame(draw);
+
+// ---------- UI events ----------
+
+async function withSocket(action: (socket: WebSocket) => void): Promise<void> {
+  try {
+    const socket = await ensureSocket();
+    action(socket);
+  } catch (error) {
+    menuError.textContent = error instanceof Error ? error.message : 'Connection error.';
+  }
+}
+
+createBtn.addEventListener('click', () => {
+  menuError.textContent = '';
+  void withSocket(() => send({ type: 'createRoom', name: nameInput.value }));
+});
+
+joinBtn.addEventListener('click', () => {
+  menuError.textContent = '';
+  void withSocket(() => send({ type: 'joinRoom', code: codeInput.value, name: nameInput.value }));
+});
+
+codeInput.addEventListener('keydown', (event) => {
+  if (event.key === 'Enter') joinBtn.click();
+});
+
+nameInput.addEventListener('keydown', (event) => {
+  if (event.key === 'Enter') createBtn.click();
+});
+
+readyBtn.addEventListener('click', () => {
+  const me = myPlayer();
+  if (!me) return;
+  send({ type: 'ready', ready: !me.ready });
+});
+
+startBtn.addEventListener('click', () => {
+  send({ type: 'start' });
+});
+
+againBtn.addEventListener('click', () => {
+  send({ type: 'backToLobby' });
+});
+
+botsBtn.addEventListener('click', () => {
+  const count = Number(botsInput.value);
+  if (!Number.isFinite(count)) return;
+  send({ type: 'setBots', count });
+});
+
+showScreen('menu');
