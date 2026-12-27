@@ -3,6 +3,7 @@ services:
     name: roundpong
     runtime: node
     plan: free
+    region: virginia
     buildCommand: npm ci --include=dev && npm run build
     startCommand: npm run server:start
     healthCheckPath: /health
