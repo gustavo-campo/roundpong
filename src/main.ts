@@ -646,7 +646,7 @@ function trailColor(color: string, alpha: number): string {
 
 const snapshots: Snapshot[] = [];
 /** Draw this many ms behind the newest state so two snapshots always bracket the frame. */
-const INTERPOLATION_DELAY_MS = 45;
+const INTERPOLATION_DELAY_MS = 75;
 const MAX_SNAPSHOTS = 8;
 const MS_PER_TICK = 1000 / TICK_RATE;
 /** If the tick clock falls this far behind the local clock, move it forward once. */

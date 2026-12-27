@@ -29,6 +29,8 @@ import {
 const rawPort = process.env.ROUNDPONG_PORT || process.env.PORT;
 const parsedPort = Number(rawPort);
 const PORT = Number.isFinite(parsedPort) && parsedPort > 0 ? parsedPort : 3000;
+/** Simulation ticks per state message. 2 = 30 updates per second. Keep the client INTERPOLATION_DELAY_MS above this spacing. */
+const STATE_SEND_EVERY = 2;
 const MAX_PAYLOAD_BYTES = 4096;
 const HEARTBEAT_MS = 25_000;
 const DIST_DIR = resolve(fileURLToPath(new URL('../dist', import.meta.url)));
@@ -472,7 +474,9 @@ setInterval(() => {
   }
 }, HEARTBEAT_MS);
 
-wss.on('connection', (ws) => {
+wss.on('connection', (ws, req) => {
+  // Send small packets at once instead of waiting to batch them (Nagle).
+  req.socket.setNoDelay(true);
   alive.add(ws);
   send(ws, { type: 'rooms', rooms: openRooms() });
   ws.on('pong', () => alive.add(ws));
@@ -542,8 +546,11 @@ setInterval(() => {
       try {
         step(room.state, room.inputs);
         room.tickCount++;
-        // Send every tick (60 updates per second). The client interpolates between snapshots.
-        broadcast(room, { type: 'state', state: room.state });
+        // Send every STATE_SEND_EVERY ticks. The client interpolates between snapshots.
+        // Always send outside normal play, so set and match ends are never skipped.
+        if (room.state.tick % STATE_SEND_EVERY === 0 || room.state.phase !== 'playing') {
+          broadcast(room, { type: 'state', state: room.state });
+        }
       } catch (err) {
         console.error(`Error in room ${room.code}`, err);
         resetMatch(room);
