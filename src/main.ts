@@ -903,4 +903,9 @@ botsBtn.addEventListener('click', () => {
   send({ type: 'setBots', count });
 });
 
+// Connect on load so the open-rooms list is populated without an action first.
+void ensureSocket().catch((error) => {
+  menuError.textContent = error instanceof Error ? error.message : 'Connection error.';
+});
+
 showScreen('menu');
