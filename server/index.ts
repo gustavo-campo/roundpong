@@ -20,12 +20,15 @@ import {
   playerColor,
   type ClientMessage,
   type PlayerView,
+  type RoomSummary,
   type RoomView,
   type ServerMessage,
 } from '../shared/protocol';
 
 // Hosts such as Render set PORT. ROUNDPONG_PORT stays as a local override.
-const PORT = Number(process.env.ROUNDPONG_PORT ?? process.env.PORT ?? 3000);
+const rawPort = process.env.ROUNDPONG_PORT || process.env.PORT;
+const parsedPort = Number(rawPort);
+const PORT = Number.isFinite(parsedPort) && parsedPort > 0 ? parsedPort : 3000;
 const MAX_PAYLOAD_BYTES = 4096;
 const HEARTBEAT_MS = 25_000;
 const DIST_DIR = resolve(fileURLToPath(new URL('../dist', import.meta.url)));
@@ -135,6 +138,31 @@ function broadcastRoom(room: Room): void {
   broadcast(room, { type: 'room', room: roomView(room) });
 }
 
+function roomSummary(room: Room): RoomSummary {
+  const host = room.players.get(room.hostId);
+  return {
+    code: room.code,
+    playerCount: room.players.size,
+    hostName: host ? host.name : '',
+  };
+}
+
+function openRooms(): RoomSummary[] {
+  const out: RoomSummary[] = [];
+  for (const room of rooms.values()) {
+    if (room.state === null) out.push(roomSummary(room));
+  }
+  return out;
+}
+
+function broadcastRoomList(): void {
+  const message: ServerMessage = { type: 'rooms', rooms: openRooms() };
+  const raw = JSON.stringify(message);
+  for (const client of wss.clients) {
+    if (client.readyState === client.OPEN) client.send(raw);
+  }
+}
+
 function sideIds(room: Room, side: Side): string[] {
   return [...room.players.values()]
     .filter((p) => p.side === side)
@@ -176,6 +204,7 @@ function removePlayer(ws: WebSocket): void {
   const humans = [...room.players.values()].filter((p) => !p.isBot);
   if (humans.length === 0) {
     rooms.delete(room.code);
+    broadcastRoomList();
     return;
   }
 
@@ -189,6 +218,7 @@ function removePlayer(ws: WebSocket): void {
   }
   rebalance(room);
   broadcastRoom(room);
+  broadcastRoomList();
 }
 
 function nameTaken(room: Room, name: string): boolean {
@@ -229,6 +259,7 @@ function setBots(room: Room, count: number): void {
   }
   rebalance(room);
   broadcastRoom(room);
+  broadcastRoomList();
 }
 
 function joinRoom(ws: WebSocket, room: Room, name: string): void {
@@ -252,6 +283,7 @@ function joinRoom(ws: WebSocket, room: Room, name: string): void {
     room: roomView(room),
   });
   broadcastRoom(room);
+  broadcastRoomList();
 }
 
 function handleMessage(ws: WebSocket, msg: ClientMessage): void {
@@ -339,6 +371,7 @@ function handleMessage(ws: WebSocket, msg: ClientMessage): void {
       room.state = createGameState(left, right, colors);
       for (const p of room.players.values()) p.ready = false;
       broadcastRoom(room);
+      broadcastRoomList();
       broadcast(room, { type: 'state', state: room.state });
       return;
     }
@@ -369,6 +402,7 @@ function handleMessage(ws: WebSocket, msg: ClientMessage): void {
       if (!room.state) return;
       resetMatch(room);
       broadcastRoom(room);
+      broadcastRoomList();
       return;
     }
 
@@ -440,6 +474,7 @@ setInterval(() => {
 
 wss.on('connection', (ws) => {
   alive.add(ws);
+  send(ws, { type: 'rooms', rooms: openRooms() });
   ws.on('pong', () => alive.add(ws));
   ws.on('message', (data) => {
     alive.add(ws);

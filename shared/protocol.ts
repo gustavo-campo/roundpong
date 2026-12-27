@@ -15,6 +15,12 @@ export const MAX_BOTS = 8;
 
 export type RoomPhase = 'lobby' | 'playing' | 'setOver' | 'matchOver';
 
+export interface RoomSummary {
+  code: string;
+  playerCount: number;
+  hostName: string;
+}
+
 export interface RoomView {
   code: string;
   players: PlayerView[];
@@ -31,6 +37,7 @@ export type ClientMessage =
   | { type: 'input'; dir: Direction };
 
 export type ServerMessage =
+  | { type: 'rooms'; rooms: RoomSummary[] }
   | { type: 'joined'; playerId: string; code: string; room: RoomView }
   | { type: 'room'; room: RoomView }
   | { type: 'state'; state: GameState }

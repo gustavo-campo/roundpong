@@ -19,7 +19,7 @@ import {
   type Direction,
   type GameState,
 } from '../shared/simulation';
-import { MAX_BOTS, type ClientMessage, type PlayerView, type RoomView, type ServerMessage } from '../shared/protocol';
+import { MAX_BOTS, type ClientMessage, type PlayerView, type RoomSummary, type RoomView, type ServerMessage } from '../shared/protocol';
 
 // Dev: the Vite client talks to the game server on port 3000.
 // Production: the same server serves the client, so use the same origin (wss on https).
@@ -48,6 +48,8 @@ const nameInput = el<HTMLInputElement>('name');
 const codeInput = el<HTMLInputElement>('code');
 const createBtn = el<HTMLButtonElement>('create');
 const joinBtn = el<HTMLButtonElement>('join');
+const roomListEl = el<HTMLUListElement>('room-list');
+const noRoomsEl = el<HTMLParagraphElement>('no-rooms');
 const menuError = el<HTMLParagraphElement>('menu-error');
 
 const roomCodeEl = el<HTMLElement>('room-code');
@@ -74,6 +76,7 @@ const ctx = canvas.getContext('2d', { alpha: false, desynchronized: true })!;
 let ws: WebSocket | null = null;
 let playerId = '';
 let room: RoomView | null = null;
+let availableRooms: RoomSummary[] = [];
 let state: GameState | null = null;
 let screen: 'menu' | 'lobby' | 'game' = 'menu';
 
@@ -140,6 +143,11 @@ function myPlayer(): PlayerView | undefined {
 
 function handleServerMessage(msg: ServerMessage): void {
   switch (msg.type) {
+    case 'rooms':
+      availableRooms = msg.rooms;
+      renderRoomList();
+      return;
+
     case 'joined':
       playerId = msg.playerId;
       room = msg.room;
@@ -182,6 +190,25 @@ function handleServerMessage(msg: ServerMessage): void {
       else if (screen === 'lobby') lobbyError.textContent = msg.message;
       else gameError.textContent = msg.message;
       return;
+  }
+}
+
+function renderRoomList(): void {
+  roomListEl.replaceChildren();
+  noRoomsEl.classList.toggle('hidden', availableRooms.length > 0);
+  for (const r of availableRooms) {
+    const li = document.createElement('li');
+    const info = document.createElement('span');
+    info.textContent = `${r.code} - host ${r.hostName} (${r.playerCount} player${r.playerCount === 1 ? '' : 's'})`;
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.textContent = 'Join';
+    btn.addEventListener('click', () => {
+      menuError.textContent = '';
+      void withSocket(() => send({ type: 'joinRoom', code: r.code, name: nameInput.value }));
+    });
+    li.append(info, btn);
+    roomListEl.append(li);
   }
 }
 
