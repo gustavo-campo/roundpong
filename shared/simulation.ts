@@ -459,6 +459,32 @@ function startNextSet(state: GameState): void {
   resetPaddles(state);
 }
 
+/**
+ * Move one paddle by one tick for a given input direction. Used by `step` and
+ * by the client to predict its own paddle. Mutates the paddle.
+ */
+export function stepPaddle(state: GameState, paddle: PaddleState, input: number): void {
+  const paddleHeight = paddleHeightForSide(state, paddle.side);
+  // A frozen paddle ignores input and brakes to a stop. A paddle with
+  // reversed controls from the mirror ball moves opposite to its input.
+  const frozen = paddle.frozenCrossings > 0;
+  let dir: number = frozen ? 0 : input;
+  if (!frozen && paddle.invertedCrossings > 0) dir = -dir;
+  const boost = !frozen && isServeReceiver(state, paddle);
+  const maxSpeed = PADDLE_SPEED * (boost ? PADDLE_SERVE_SPEED_MULT : 1);
+  const accel = PADDLE_ACCEL * (boost ? PADDLE_SERVE_ACCEL_MULT : 1);
+  const target = dir * maxSpeed;
+  if (paddle.vy < target) paddle.vy = Math.min(target, paddle.vy + accel * DT);
+  else if (paddle.vy > target) paddle.vy = Math.max(target, paddle.vy - accel * DT);
+
+  const minY = paddleHeight / 2;
+  const maxY = COURT_HEIGHT - paddleHeight / 2;
+  paddle.y = clamp(paddle.y + paddle.vy * DT, minY, maxY);
+  if ((paddle.y <= minY && paddle.vy < 0) || (paddle.y >= maxY && paddle.vy > 0)) {
+    paddle.vy = 0;
+  }
+}
+
 /** Advance the simulation by one fixed tick. Mutates the state. */
 export function step(state: GameState, inputs: Inputs): void {
   state.tick++;
@@ -474,25 +500,7 @@ export function step(state: GameState, inputs: Inputs): void {
   // 1. Paddles: free movement over the full court height, with acceleration.
   // The paddle that must return a serve gets more acceleration and speed.
   for (const paddle of state.paddles) {
-    const paddleHeight = paddleHeightForSide(state, paddle.side);
-    // A frozen paddle ignores input and brakes to a stop. A paddle with
-    // reversed controls from the mirror ball moves opposite to its input.
-    const frozen = paddle.frozenCrossings > 0;
-    let dir: number = frozen ? 0 : (inputs[paddle.playerId] ?? 0);
-    if (!frozen && paddle.invertedCrossings > 0) dir = -dir;
-    const boost = !frozen && isServeReceiver(state, paddle);
-    const maxSpeed = PADDLE_SPEED * (boost ? PADDLE_SERVE_SPEED_MULT : 1);
-    const accel = PADDLE_ACCEL * (boost ? PADDLE_SERVE_ACCEL_MULT : 1);
-    const target = dir * maxSpeed;
-    if (paddle.vy < target) paddle.vy = Math.min(target, paddle.vy + accel * DT);
-    else if (paddle.vy > target) paddle.vy = Math.max(target, paddle.vy - accel * DT);
-
-    const minY = paddleHeight / 2;
-    const maxY = COURT_HEIGHT - paddleHeight / 2;
-    paddle.y = clamp(paddle.y + paddle.vy * DT, minY, maxY);
-    if ((paddle.y <= minY && paddle.vy < 0) || (paddle.y >= maxY && paddle.vy > 0)) {
-      paddle.vy = 0;
-    }
+    stepPaddle(state, paddle, inputs[paddle.playerId] ?? 0);
   }
 
   // Pause between points: keep the ball stopped, then serve.

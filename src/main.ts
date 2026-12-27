@@ -18,6 +18,7 @@ import {
   paddleHeightForSide,
   paddleX,
   step,
+  stepPaddle,
   botDirection,
   zoneBounds,
   type Direction,
@@ -114,7 +115,14 @@ function showScreen(next: 'menu' | 'lobby' | 'game'): void {
 function connect(): Promise<WebSocket> {
   return new Promise((resolve, reject) => {
     const socket = new WebSocket(WS_URL);
-    socket.addEventListener('open', () => resolve(socket), { once: true });
+    socket.addEventListener(
+      'open',
+      () => {
+        socket.send(JSON.stringify({ type: 'ping', t: performance.now() } satisfies ClientMessage));
+        resolve(socket);
+      },
+      { once: true },
+    );
     socket.addEventListener('error', () => reject(new Error('Cannot connect to the game server.')), {
       once: true,
     });
@@ -205,11 +213,18 @@ function handleServerMessage(msg: ServerMessage): void {
     case 'state':
       state = msg.state;
       pushSnapshot(msg.state);
+      reconcilePrediction(msg.state);
       if (screen !== 'game') showScreen('game');
       updateHud();
       // Re-check the touch direction as the paddle moves toward the finger.
       pushInput();
       return;
+
+    case 'pong': {
+      const sample = performance.now() - msg.t;
+      if (sample >= 0 && sample < 5000) rttMs = rttMs === 0 ? sample : rttMs * 0.8 + sample * 0.2;
+      return;
+    }
 
     case 'error':
       if (screen === 'menu') menuError.textContent = msg.message;
@@ -303,7 +318,11 @@ function updateHud(): void {
 
   if (!state) return;
   const s = state;
-  setText(scoreEl, `Sets ${s.sets.left} - ${s.sets.right} | Points ${s.points.left} - ${s.points.right}`);
+  setText(
+    scoreEl,
+    `Sets ${s.sets.left} - ${s.sets.right} | Points ${s.points.left} - ${s.points.right}` +
+      (!singleMode && rttMs > 0 ? ` | Ping ${Math.round(rttMs)} ms` : ''),
+  );
 
   const me = myPlayer();
   const isHost = Boolean(me?.isHost);
@@ -347,6 +366,98 @@ function updateHud(): void {
   }
 }
 
+// ---------- Prediction (own paddle) ----------
+//
+// The server decides everything, but waiting a full round trip to see your own
+// paddle move feels slow. The client moves its own paddle at once with the same
+// shared paddle physics, and nudges it toward the server paddle. The server
+// state we receive now was built from inputs sent about one round trip ago, so
+// we compare it with where the predicted paddle was one RTT ago.
+
+/** A bigger error than this (px) means a teleport (new set, freeze): jump to the server. */
+const PREDICT_SNAP_PX = 60;
+/** Share of the error removed on each server update. */
+const PREDICT_CORRECTION = 0.35;
+const PREDICT_HISTORY_MS = 1500;
+
+let predicted: { y: number; vy: number } | null = null;
+const predictHistory: { time: number; y: number }[] = [];
+let predictAccumulator = 0;
+let predictLastTime = 0;
+/** Smoothed round-trip time in ms, from ping/pong. 0 until measured. */
+let rttMs = 0;
+
+function resetPrediction(): void {
+  predicted = null;
+  predictHistory.length = 0;
+  predictAccumulator = 0;
+}
+
+function reconcilePrediction(server: GameState): void {
+  if (singleMode) return;
+  const sp = server.paddles.find((p) => p.playerId === playerId);
+  if (!sp) {
+    resetPrediction();
+    return;
+  }
+  if (!predicted || server.phase !== 'playing' || sp.frozenCrossings > 0) {
+    predicted = { y: sp.y, vy: sp.vy };
+    predictHistory.length = 0;
+    return;
+  }
+  const target = performance.now() - rttMs;
+  let reference: number | null = null;
+  for (let i = predictHistory.length - 1; i >= 0; i--) {
+    if (predictHistory[i].time <= target) {
+      reference = predictHistory[i].y;
+      break;
+    }
+  }
+  if (reference === null) return;
+  const error = sp.y - reference;
+  if (Math.abs(error) > PREDICT_SNAP_PX) {
+    predicted = { y: sp.y, vy: sp.vy };
+    predictHistory.length = 0;
+    return;
+  }
+  const fix = error * PREDICT_CORRECTION;
+  const half = paddleHeightForSide(server, sp.side) / 2;
+  predicted.y = clamp(predicted.y + fix, half, COURT_HEIGHT - half);
+  // Shift the past too, so the same error is not corrected twice.
+  for (const entry of predictHistory) entry.y += fix;
+}
+
+/** Advance the predicted paddle with fixed ticks, once per drawn frame. */
+function updatePrediction(now: number): void {
+  if (singleMode || screen !== 'game' || !state || state.phase !== 'playing') {
+    predictLastTime = now;
+    predictAccumulator = 0;
+    return;
+  }
+  const mine = state.paddles.find((p) => p.playerId === playerId);
+  if (!mine) return;
+  if (!predicted) predicted = { y: mine.y, vy: mine.vy };
+  predictAccumulator += Math.min((now - predictLastTime) / 1000, 0.1);
+  predictLastTime = now;
+  const dir = currentDir();
+  while (predictAccumulator >= DT) {
+    predictAccumulator -= DT;
+    // Flags such as frozen, reversed and serve boost come from the latest server state.
+    const paddle = { ...mine, y: predicted.y, vy: predicted.vy };
+    stepPaddle(state, paddle, dir);
+    predicted.y = paddle.y;
+    predicted.vy = paddle.vy;
+    predictHistory.push({ time: now, y: predicted.y });
+  }
+  while (predictHistory.length > 0 && now - predictHistory[0].time > PREDICT_HISTORY_MS) {
+    predictHistory.shift();
+  }
+}
+
+setInterval(() => {
+  if (!singleMode) send({ type: 'ping', t: performance.now() });
+}, 2000);
+
 // ---------- Input ----------
 
 const held = new Set<string>();
@@ -364,8 +475,9 @@ function currentDir(): Direction {
   if (touchY !== null) {
     const paddle = state?.paddles.find((p) => p.playerId === playerId);
     if (paddle) {
-      if (touchY < paddle.y - TOUCH_DEADZONE) return -1;
-      if (touchY > paddle.y + TOUCH_DEADZONE) return 1;
+      const paddleY = predicted && !singleMode ? predicted.y : paddle.y;
+      if (touchY < paddleY - TOUCH_DEADZONE) return -1;
+      if (touchY > paddleY + TOUCH_DEADZONE) return 1;
     }
   }
   return 0;
@@ -662,6 +774,7 @@ let tickClockOffset: number | null = null;
 /** Forget the buffered states (new room, new match, lost connection). */
 function resetSnapshots(): void {
   snapshots.length = 0;
+  resetPrediction();
   tickClockOffset = null;
   ballTrail.length = 0;
   paddleTrails.clear();
@@ -808,6 +921,7 @@ function draw(now: number): void {
 
   const frame = pickFrame(now);
   if (!frame) return;
+  updatePrediction(now);
   const { from, to, snap } = frame;
   const t = snap ? 1 : frame.t;
   const s = to.state;
@@ -841,7 +955,11 @@ function draw(now: number): void {
   for (let i = 0; i < s.paddles.length; i++) {
     const paddle = s.paddles[i];
     const before = prev.paddles[i];
-    const y = before ? before.y + (paddle.y - before.y) * t : paddle.y;
+    let y = before ? before.y + (paddle.y - before.y) * t : paddle.y;
+    // Own paddle: drawn from the local prediction, so it reacts at once.
+    if (predicted && !singleMode && paddle.playerId === playerId && s.phase === 'playing') {
+      y = predicted.y;
+    }
     const height = paddleHeightForSide(s, paddle.side);
     const x = paddleX(paddle.side, paddle.column);
     const active = s.responder === paddle.playerId;

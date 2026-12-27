@@ -34,14 +34,16 @@ export type ClientMessage =
   | { type: 'start' }
   | { type: 'setBots'; count: number }
   | { type: 'backToLobby' }
-  | { type: 'input'; dir: Direction };
+  | { type: 'input'; dir: Direction }
+  | { type: 'ping'; t: number };
 
 export type ServerMessage =
   | { type: 'rooms'; rooms: RoomSummary[] }
   | { type: 'joined'; playerId: string; code: string; room: RoomView }
   | { type: 'room'; room: RoomView }
   | { type: 'state'; state: GameState }
-  | { type: 'error'; message: string };
+  | { type: 'error'; message: string }
+  | { type: 'pong'; t: number };
 
 /**
  * Colour for a paddle. Each player gets a new index, and the hue turns by the

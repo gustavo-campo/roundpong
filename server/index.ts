@@ -290,6 +290,11 @@ function joinRoom(ws: WebSocket, room: Room, name: string): void {
 
 function handleMessage(ws: WebSocket, msg: ClientMessage): void {
   switch (msg.type) {
+    case 'ping': {
+      // Echo the client timestamp so it can measure the round-trip time.
+      if (typeof msg.t === 'number' && Number.isFinite(msg.t)) send(ws, { type: 'pong', t: msg.t });
+      return;
+    }
     case 'createRoom': {
       const name = sanitizeName(msg.name);
       if (!name) {
