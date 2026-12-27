@@ -1,5 +1,27 @@
-node_modules
-dist
-*.log
-.env
+# Dependencies
+node_modules/
+
+# Build output
+dist/
 /freebuff-sites-build/
+*.tsbuildinfo
+
+# Environment and secrets (keep .env.example tracked)
+.env
+.env.*
+!.env.example
+
+# Logs
+*.log
+npm-debug.log*
+
+# Local tool folders (each one also has its own .gitignore)
+/.freebuff/
+/.cloud-attachments/
+
+# OS and editor files
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/*
+!.vscode/extensions.json

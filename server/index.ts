@@ -1,4 +1,8 @@
 import { randomInt, randomUUID } from 'node:crypto';
+import { createReadStream, existsSync, statSync } from 'node:fs';
+import { createServer } from 'node:http';
+import { extname, join, normalize, resolve, sep } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { WebSocketServer, type WebSocket } from 'ws';
 import {
   DT,
@@ -20,7 +24,21 @@ import {
   type ServerMessage,
 } from '../shared/protocol';
 
-const PORT = Number(process.env.ROUNDPONG_PORT ?? 3000);
+// Hosts such as Render set PORT. ROUNDPONG_PORT stays as a local override.
+const PORT = Number(process.env.ROUNDPONG_PORT ?? process.env.PORT ?? 3000);
+const MAX_PAYLOAD_BYTES = 4096;
+const HEARTBEAT_MS = 25_000;
+const DIST_DIR = resolve(fileURLToPath(new URL('../dist', import.meta.url)));
+const MIME: Record<string, string> = {
+  '.html': 'text/html; charset=utf-8',
+  '.js': 'text/javascript; charset=utf-8',
+  '.css': 'text/css; charset=utf-8',
+  '.json': 'application/json; charset=utf-8',
+  '.svg': 'image/svg+xml',
+  '.png': 'image/png',
+  '.ico': 'image/x-icon',
+  '.map': 'application/json',
+};
 const MAX_NAME_LENGTH = 20;
 const MAX_MESSAGES_PER_SECOND = 40;
 const CODE_CHARS = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
@@ -366,10 +384,65 @@ function handleMessage(ws: WebSocket, msg: ClientMessage): void {
   }
 }
 
-const wss = new WebSocketServer({ port: PORT });
+/** Serve the built client from dist/ and a health check. Blocks path traversal. */
+const httpServer = createServer((req, res) => {
+  const url = new URL(req.url ?? '/', 'http://localhost');
+  if (url.pathname === '/health') {
+    res.writeHead(200, { 'Content-Type': 'text/plain' });
+    res.end('ok');
+    return;
+  }
+  if (req.method !== 'GET' && req.method !== 'HEAD') {
+    res.writeHead(405).end();
+    return;
+  }
+  let pathname: string;
+  try {
+    pathname = decodeURIComponent(url.pathname);
+  } catch {
+    res.writeHead(400).end();
+    return;
+  }
+  const rel = pathname === '/' ? 'index.html' : normalize(pathname).replace(/^([/\\])+/, '');
+  const file = resolve(join(DIST_DIR, rel));
+  if (!file.startsWith(DIST_DIR + sep) || !existsSync(file) || !statSync(file).isFile()) {
+    res.writeHead(404, { 'Content-Type': 'text/plain' }).end('Not found');
+    return;
+  }
+  const immutable = file.includes(`${sep}assets${sep}`);
+  res.writeHead(200, {
+    'Content-Type': MIME[extname(file)] ?? 'application/octet-stream',
+    'Cache-Control': immutable ? 'public, max-age=31536000, immutable' : 'no-cache',
+    'X-Content-Type-Options': 'nosniff',
+  });
+  if (req.method === 'HEAD') {
+    res.end();
+    return;
+  }
+  createReadStream(file).pipe(res);
+});
+
+const wss = new WebSocketServer({ server: httpServer, path: '/ws', maxPayload: MAX_PAYLOAD_BYTES });
+
+const alive = new WeakSet<WebSocket>();
+
+// Heartbeat: keeps idle connections open behind proxies and drops dead ones.
+setInterval(() => {
+  for (const ws of wss.clients) {
+    if (!alive.has(ws)) {
+      ws.terminate();
+      continue;
+    }
+    alive.delete(ws);
+    ws.ping();
+  }
+}, HEARTBEAT_MS);
 
 wss.on('connection', (ws) => {
+  alive.add(ws);
+  ws.on('pong', () => alive.add(ws));
   ws.on('message', (data) => {
+    alive.add(ws);
     // Rate limit per connection.
     const now = Date.now();
     const window = rateWindows.get(ws);
@@ -394,7 +467,12 @@ wss.on('connection', (ws) => {
       sendError(ws, 'Invalid message.');
       return;
     }
-    handleMessage(ws, msg);
+    try {
+      handleMessage(ws, msg);
+    } catch (err) {
+      console.error('Error handling message', err);
+      sendError(ws, 'Server error.');
+    }
   });
 
   ws.on('close', () => {
@@ -426,12 +504,28 @@ setInterval(() => {
           room.inputs[player.id] = botDirection(room.state, player.id);
         }
       }
-      step(room.state, room.inputs);
-      room.tickCount++;
-      // Send every tick (60 updates per second). The client interpolates between snapshots.
-      broadcast(room, { type: 'state', state: room.state });
+      try {
+        step(room.state, room.inputs);
+        room.tickCount++;
+        // Send every tick (60 updates per second). The client interpolates between snapshots.
+        broadcast(room, { type: 'state', state: room.state });
+      } catch (err) {
+        console.error(`Error in room ${room.code}`, err);
+        resetMatch(room);
+        broadcastRoom(room);
+      }
     }
   }
 }, 1000 / TICK_RATE);
 
-console.log(`RoundPong server listening on ws://127.0.0.1:${PORT}`);
+httpServer.listen(PORT, () => {
+  console.log(`RoundPong server listening on port ${PORT} (HTTP + WebSocket on /ws)`);
+});
+
+process.on('uncaughtException', (err) => console.error('Uncaught exception', err));
+process.on('unhandledRejection', (err) => console.error('Unhandled rejection', err));
+process.on('SIGTERM', () => {
+  for (const ws of wss.clients) ws.close(1001, 'Server restarting');
+  httpServer.close(() => process.exit(0));
+  setTimeout(() => process.exit(0), 3000).unref();
+});

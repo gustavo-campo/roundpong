@@ -15,7 +15,11 @@ description: Skills to publish RoundPong for free: static client on AWS Amplify 
 - **Game server options**:
   - **AWS EC2 t4g.micro**: always on, full control. New AWS accounts get $100 credit plus up to $100 more, and the free tier lasts 6 months or until credits run out. After that it costs a few dollars a month. Set a billing alarm.
   - **Cloudflare Workers + Durable Objects**: one Durable Object per room, WebSocket hibernation. Free plan: 100,000 requests and 13,000 GB-s per day; WebSocket messages count as requests. Good for lasting low traffic, but not AWS.
-  - **Render free web service**: 750 hours per month, spins down after 15 minutes without inbound traffic (WebSocket messages count as traffic) and wakes in about a minute.
+  - **Render free web service**: 750 hours per month, no card, spins down after 15 minutes without inbound traffic (HTTP requests and WebSocket messages count as traffic) and wakes in about a minute.
+  - **Northflank Sandbox**: 2 services, about $20 of resources a month, always on, card needed.
+  - **Railway Free**: $5 of usage a month, sleeps after 5 to 10 minutes without outbound traffic.
+  - **Oracle Cloud Always Free ARM VM**: 2 OCPU, 12 GB, always on, card and phone needed, you run Caddy for HTTPS.
+  - Full comparison (checked December 2026): `roadmap.md`, section "Free hosting options".
   - **API Gateway WebSocket + Lambda**: stateless per message; bad for a 30 ticks per second game loop. Use only for turn-based games.
 - **TLS**: the published game must use `wss://`, not `ws://`. A browser on HTTPS blocks insecure WebSockets.
 - **Config**: the client needs the server URL through an environment variable at build time (`VITE_WS_URL`).

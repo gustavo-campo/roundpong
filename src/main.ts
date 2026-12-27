@@ -21,9 +21,13 @@ import {
 } from '../shared/simulation';
 import { MAX_BOTS, type ClientMessage, type PlayerView, type RoomView, type ServerMessage } from '../shared/protocol';
 
+// Dev: the Vite client talks to the game server on port 3000.
+// Production: the same server serves the client, so use the same origin (wss on https).
 const WS_URL =
   (import.meta.env.VITE_WS_URL as string | undefined) ??
-  `ws://${location.hostname || '127.0.0.1'}:3000`;
+  (import.meta.env.DEV
+    ? `ws://${location.hostname || '127.0.0.1'}:3000/ws`
+    : `${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/ws`);
 
 function el<T extends HTMLElement>(id: string): T {
   const node = document.getElementById(id);
