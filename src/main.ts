@@ -13,13 +13,20 @@ import {
   ZONE_ROWS,
   ZONE_SLOW_COLOR,
   clamp,
+  DT,
+  createGameState,
   paddleHeightForSide,
   paddleX,
+  step,
+  botDirection,
   zoneBounds,
   type Direction,
   type GameState,
+  type Inputs,
+  type Phase,
+  type Side,
 } from '../shared/simulation';
-import { MAX_BOTS, type ClientMessage, type PlayerView, type RoomSummary, type RoomView, type ServerMessage } from '../shared/protocol';
+import { MAX_BOTS, playerColor, type ClientMessage, type PlayerView, type RoomSummary, type RoomView, type ServerMessage } from '../shared/protocol';
 
 // Dev: the Vite client talks to the game server on port 3000.
 // Production: the same server serves the client, so use the same origin (wss on https).
@@ -46,6 +53,12 @@ const gameEl = el<HTMLElement>('game');
 
 const nameInput = el<HTMLInputElement>('name');
 const codeInput = el<HTMLInputElement>('code');
+const singleBtn = el<HTMLButtonElement>('single');
+const multiBtn = el<HTMLButtonElement>('multi');
+const singleSection = el<HTMLElement>('single-section');
+const multiSection = el<HTMLElement>('multi-section');
+const singleBotsInput = el<HTMLInputElement>('single-bots');
+const singlePlayBtn = el<HTMLButtonElement>('single-play');
 const createBtn = el<HTMLButtonElement>('create');
 const joinBtn = el<HTMLButtonElement>('join');
 const roomListEl = el<HTMLUListElement>('room-list');
@@ -78,6 +91,17 @@ let playerId = '';
 let room: RoomView | null = null;
 let availableRooms: RoomSummary[] = [];
 let state: GameState | null = null;
+
+// Single-player mode runs the simulation locally, without a server room.
+let singleMode = false;
+let singleHumanId = '';
+let singlePlayers: PlayerView[] = [];
+let singleInputs: Inputs = {};
+let singleState: GameState | null = null;
+let singleTickCount = 0;
+let singleColorCounter = 0;
+let singleBotCounter = 1;
+let singleLoop: ReturnType<typeof setInterval> | null = null;
 let screen: 'menu' | 'lobby' | 'game' = 'menu';
 
 function showScreen(next: 'menu' | 'lobby' | 'game'): void {
@@ -104,6 +128,7 @@ function connect(): Promise<WebSocket> {
       handleServerMessage(msg);
     });
     socket.addEventListener('close', () => {
+      if (singleMode) return;
       if (ws === socket) {
         ws = null;
         resetInput();
@@ -142,6 +167,7 @@ function myPlayer(): PlayerView | undefined {
 }
 
 function handleServerMessage(msg: ServerMessage): void {
+  if (singleMode) return;
   switch (msg.type) {
     case 'rooms':
       availableRooms = msg.rooms;
@@ -215,6 +241,8 @@ function renderRoomList(): void {
 function renderLobby(): void {
   if (!room) return;
   roomCodeEl.textContent = room.code;
+  const roomCodeRow = roomCodeEl.parentElement;
+  if (roomCodeRow) roomCodeRow.classList.toggle('hidden', singleMode);
   leftList.replaceChildren();
   rightList.replaceChildren();
 
@@ -347,7 +375,11 @@ function pushInput(): void {
   const dir = currentDir();
   if (dir !== lastSentDir) {
     lastSentDir = dir;
-    send({ type: 'input', dir });
+    if (singleMode) {
+      singleInputs[singleHumanId] = dir;
+    } else {
+      send({ type: 'input', dir });
+    }
   }
 }
 
@@ -357,7 +389,11 @@ function resetInput(): void {
   touchPointer = null;
   if (lastSentDir !== 0) {
     lastSentDir = 0;
-    send({ type: 'input', dir: 0 });
+    if (singleMode) {
+      singleInputs[singleHumanId] = 0;
+    } else {
+      send({ type: 'input', dir: 0 });
+    }
   }
 }
 
@@ -409,6 +445,151 @@ function endTouch(event: PointerEvent): void {
 
 canvas.addEventListener('pointerup', endTouch);
 canvas.addEventListener('pointercancel', endTouch);
+
+// ---------- Single player (local) ----------
+
+function singleRoomView(): RoomView {
+  return {
+    code: '',
+    players: singlePlayers,
+    phase: singleState ? singleState.phase : 'lobby',
+  };
+}
+
+function singleRebalance(): void {
+  if (singleState !== null) return;
+  let index = 0;
+  for (const p of singlePlayers) {
+    const side: Side = index % 2 === 0 ? 'left' : 'right';
+    if (p.side !== side) {
+      p.side = side;
+      p.ready = false;
+    }
+    index++;
+  }
+}
+
+function singleResetMatch(): void {
+  singleState = null;
+  singleInputs = {};
+  singleTickCount = 0;
+  for (const p of singlePlayers) p.ready = false;
+}
+
+function singleSetBots(count: number): void {
+  if (singleState !== null) return;
+  const wanted = clamp(Math.trunc(count), 0, MAX_BOTS);
+  const bots = singlePlayers.filter((p) => p.isBot);
+  if (wanted < bots.length) {
+    let removed = 0;
+    const toRemove = bots.length - wanted;
+    for (let i = singlePlayers.length - 1; i >= 0 && removed < toRemove; i--) {
+      if (singlePlayers[i].isBot) {
+        singlePlayers.splice(i, 1);
+        removed++;
+      }
+    }
+  } else {
+    for (let i = bots.length; i < wanted; i++) {
+      let name = '';
+      do {
+        name = `Bot ${singleBotCounter++}`;
+      } while (singlePlayers.some((p) => p.name.toLowerCase() === name.toLowerCase()));
+      singlePlayers.push({
+        id: `bot-${crypto.randomUUID()}`,
+        name,
+        side: 'left',
+        color: playerColor(singleColorCounter++),
+        ready: true,
+        isHost: false,
+        isBot: true,
+      });
+    }
+  }
+  singleRebalance();
+  room = singleRoomView();
+  renderLobby();
+}
+
+function stopSingleLoop(): void {
+  if (singleLoop) {
+    clearInterval(singleLoop);
+    singleLoop = null;
+  }
+}
+
+function startSingleLoop(): void {
+  if (singleLoop) return;
+  let lastTime = performance.now();
+  let accumulator = 0;
+  singleLoop = setInterval(() => {
+    if (!singleMode || !singleState) return;
+    if (singleState.phase === 'matchOver') return;
+    const now = performance.now();
+    accumulator += (now - lastTime) / 1000;
+    lastTime = now;
+    if (accumulator > 0.25) accumulator = 0.25;
+    let stepped = false;
+    while (accumulator >= DT) {
+      accumulator -= DT;
+      if (!singleState || (singleState.phase as Phase) === 'matchOver') break;
+      for (const p of singlePlayers) {
+        if (p.isBot) singleInputs[p.id] = botDirection(singleState, p.id);
+      }
+      try {
+        step(singleState, singleInputs);
+        singleTickCount++;
+        stepped = true;
+      } catch (err) {
+        console.error(err);
+      }
+    }
+    if (stepped && singleState) {
+      state = singleState;
+      pushSnapshot(JSON.parse(JSON.stringify(singleState)) as GameState);
+      updateHud();
+      if ((singleState.phase as Phase) === 'matchOver') {
+        stopSingleLoop();
+      }
+    }
+  }, 1000 / TICK_RATE);
+}
+
+function singleStart(): void {
+  if (singleState !== null) return;
+  const left = singlePlayers.filter((p) => p.side === 'left').map((p) => p.id);
+  const right = singlePlayers.filter((p) => p.side === 'right').map((p) => p.id);
+  if (left.length === 0 || right.length === 0) {
+    lobbyError.textContent = 'Both groups need at least one player.';
+    return;
+  }
+  singleInputs = {};
+  singleTickCount = 0;
+  const colors: Record<string, string> = {};
+  for (const p of singlePlayers) colors[p.id] = p.color;
+  singleState = createGameState(left, right, colors);
+  for (const p of singlePlayers) p.ready = false;
+  room = singleRoomView();
+  state = singleState;
+  resetSnapshots();
+  cacheRoomLookup();
+  renderLobby();
+  showScreen('game');
+  updateHud();
+  startSingleLoop();
+}
+
+function singleBackToLobby(): void {
+  if (!singleState) return;
+  stopSingleLoop();
+  singleResetMatch();
+  room = singleRoomView();
+  state = null;
+  resetSnapshots();
+  resetInput();
+  renderLobby();
+  showScreen('lobby');
+}
 
 // ---------- Drawing ----------
 
@@ -856,6 +1037,65 @@ requestAnimationFrame(draw);
 
 // ---------- UI events ----------
 
+singleBtn.addEventListener('click', () => {
+  singleMode = false;
+  stopSingleLoop();
+  multiSection.classList.add('hidden');
+  singleSection.classList.toggle('hidden', false);
+  menuError.textContent = '';
+});
+
+multiBtn.addEventListener('click', () => {
+  singleMode = false;
+  stopSingleLoop();
+  singleSection.classList.add('hidden');
+  multiSection.classList.toggle('hidden', false);
+  menuError.textContent = '';
+});
+
+singlePlayBtn.addEventListener('click', () => {
+  const name = nameInput.value.trim();
+  if (name.length < 1 || name.length > 20) {
+    menuError.textContent = `Name must be 1 to 20 characters.`;
+    return;
+  }
+  menuError.textContent = '';
+  singleMode = true;
+  singleHumanId = crypto.randomUUID();
+  playerId = singleHumanId;
+  singlePlayers = [
+    {
+      id: singleHumanId,
+      name,
+      side: 'left',
+      color: playerColor(0),
+      ready: false,
+      isHost: true,
+      isBot: false,
+    },
+  ];
+  singleColorCounter = 1;
+  singleBotCounter = 1;
+  singleState = null;
+  singleInputs = {};
+  singleTickCount = 0;
+  room = singleRoomView();
+  state = null;
+  resetSnapshots();
+  const count = Number(singleBotsInput.value);
+  if (Number.isFinite(count)) singleSetBots(count);
+  // Try to start right away; fall back to the lobby if sides are not ready.
+  const left = singlePlayers.filter((p) => p.side === 'left');
+  const right = singlePlayers.filter((p) => p.side === 'right');
+  if (left.length > 0 && right.length > 0) {
+    singleStart();
+  } else {
+    lobbyError.textContent = 'Both groups need at least one player. Add AI players and press Start match.';
+    renderLobby();
+    showScreen('lobby');
+  }
+});
+
 async function withSocket(action: (socket: WebSocket) => void): Promise<void> {
   try {
     const socket = await ensureSocket();
@@ -890,17 +1130,29 @@ readyBtn.addEventListener('click', () => {
 });
 
 startBtn.addEventListener('click', () => {
-  send({ type: 'start' });
+  if (singleMode) {
+    singleStart();
+  } else {
+    send({ type: 'start' });
+  }
 });
 
 againBtn.addEventListener('click', () => {
-  send({ type: 'backToLobby' });
+  if (singleMode) {
+    singleBackToLobby();
+  } else {
+    send({ type: 'backToLobby' });
+  }
 });
 
 botsBtn.addEventListener('click', () => {
   const count = Number(botsInput.value);
   if (!Number.isFinite(count)) return;
-  send({ type: 'setBots', count });
+  if (singleMode) {
+    singleSetBots(count);
+  } else {
+    send({ type: 'setBots', count });
+  }
 });
 
 // Connect on load so the open-rooms list is populated without an action first.

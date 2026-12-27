@@ -13,15 +13,30 @@
         <label for="name">Username</label>
         <input id="name" type="text" maxlength="20" placeholder="Your name" autocomplete="off" />
         <div class="row">
-          <button id="create" type="button">Create room</button>
+          <button id="single" type="button">Single Player</button>
+          <button id="multi" type="button">Multi Player</button>
         </div>
-        <div class="row">
-          <input id="code" type="text" maxlength="6" placeholder="Room code" autocomplete="off" />
-          <button id="join" type="button">Join room</button>
+        <div id="single-section" class="hidden">
+          <div class="row">
+            <label for="single-bots">AI players</label>
+            <input id="single-bots" type="number" min="0" max="8" step="1" value="3" />
+          </div>
+          <div class="row">
+            <button id="single-play" type="button">Play</button>
+          </div>
         </div>
-        <h2>Open rooms</h2>
-        <ul id="room-list"></ul>
-        <p id="no-rooms" class="hint">No open rooms. Create one or join by code.</p>
+        <div id="multi-section" class="hidden">
+          <div class="row">
+            <button id="create" type="button">Create room</button>
+          </div>
+          <div class="row">
+            <input id="code" type="text" maxlength="6" placeholder="Room code" autocomplete="off" />
+            <button id="join" type="button">Join room</button>
+          </div>
+          <h2>Open rooms</h2>
+          <ul id="room-list"></ul>
+          <p id="no-rooms" class="hint">No open rooms. Create one or join by code.</p>
+        </div>
         <p id="menu-error" class="error"></p>
       </section>
 
