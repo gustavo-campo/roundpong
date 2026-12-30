@@ -413,6 +413,12 @@ function handleMessage(ws: WebSocket, msg: ClientMessage): void {
       return;
     }
 
+    case 'leaveRoom': {
+      // Voluntary exit to the menu: same cleanup as a disconnect.
+      removePlayer(ws);
+      return;
+    }
+
     case 'input': {
       const entry = membership.get(ws);
       if (!entry) return;

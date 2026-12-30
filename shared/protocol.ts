@@ -34,6 +34,7 @@ export type ClientMessage =
   | { type: 'start' }
   | { type: 'setBots'; count: number }
   | { type: 'backToLobby' }
+  | { type: 'leaveRoom' }
   | { type: 'input'; dir: Direction }
   | { type: 'ping'; t: number };
 

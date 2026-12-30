@@ -1,0 +1,199 @@
+<!doctype html>
+<html lang="es">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>RoundPong — Muestrario de tipografías</title>
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link
+      href="https://fonts.googleapis.com/css2?family=Audiowide&family=Bangers&family=Bungee&family=Cinzel:wght@700;900&family=JetBrains+Mono:wght@600;700&family=Luckiest+Guy&family=Orbitron:wght@700;900&family=Oswald:wght@600;700&family=Press+Start+2P&family=Rajdhani:wght@500;700&family=Russo+One&family=Space+Grotesk:wght@500;700&display=swap"
+      rel="stylesheet"
+    />
+    <style>
+      :root {
+        color-scheme: dark;
+        font-family: system-ui, -apple-system, 'Segoe UI', sans-serif;
+        background: #050914;
+        color: #e2e8f0;
+        --headline-size: 64px;
+      }
+      * { box-sizing: border-box; }
+      body { margin: 0; min-height: 100vh; padding: 24px 16px 48px; }
+      main { width: 100%; max-width: 1180px; margin: 0 auto; display: flex; flex-direction: column; gap: 16px; }
+      h1 { margin: 0; font-size: 1.7rem; }
+      .hint { margin: 0; color: #94a3b8; }
+      .controls {
+        position: sticky;
+        top: 0;
+        z-index: 10;
+        display: flex;
+        flex-wrap: wrap;
+        gap: 12px;
+        align-items: center;
+        padding: 12px 14px;
+        border: 1px solid #1e293b;
+        border-radius: 12px;
+        background: rgba(5, 9, 20, 0.92);
+        backdrop-filter: blur(8px);
+      }
+      .controls label { display: flex; align-items: center; gap: 8px; color: #cbd5e1; font-size: 0.9rem; }
+      .controls input[type='text'] {
+        font: inherit;
+        min-width: 200px;
+        padding: 8px 10px;
+        border-radius: 8px;
+        border: 1px solid #334155;
+        background: #111c2e;
+        color: #e2e8f0;
+      }
+      .controls input[type='range'] { accent-color: #2563eb; width: 180px; }
+      #chosen-label { color: #93c5fd; font-weight: 700; }
+      .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(330px, 1fr)); gap: 14px; }
+      .card {
+        display: flex;
+        flex-direction: column;
+        gap: 12px;
+        padding: 18px;
+        border-radius: 14px;
+        border: 1px solid #1e293b;
+        background: #0b1220;
+        overflow: hidden;
+      }
+      .card.selected { border-color: #2563eb; box-shadow: 0 0 0 1px #2563eb, 0 10px 30px rgba(37, 99, 235, 0.25); }
+      .card-head { display: flex; flex-wrap: wrap; gap: 8px; align-items: baseline; justify-content: space-between; }
+      .card-head h2 { margin: 0; font-family: system-ui, sans-serif; font-size: 1rem; font-weight: 700; }
+      .tag { color: #93c5fd; font-family: system-ui, sans-serif; font-size: 0.78rem; font-weight: 600; }
+      .headline { font-size: var(--headline-size); line-height: 1.08; overflow-wrap: anywhere; }
+      .score { font-size: 1.3rem; font-variant-numeric: tabular-nums; }
+      .names { color: #cbd5e1; font-size: 0.95rem; }
+      .glyphs { color: #94a3b8; font-size: 0.95rem; line-height: 1.45; overflow-wrap: anywhere; }
+      .choose {
+        font: inherit;
+        margin-top: auto;
+        padding: 9px 14px;
+        border-radius: 999px;
+        border: 1px solid #334155;
+        background: #111c2e;
+        color: #e2e8f0;
+        cursor: pointer;
+      }
+      .choose:hover { background: #1e293b; }
+      .card.selected .choose { background: #2563eb; border-color: #2563eb; color: white; }
+      code { color: #93c5fd; }
+    </style>
+  </head>
+  <body>
+    <main>
+      <h1>Muestrario de tipografías</h1>
+      <p class="hint">
+        Elige una tipografía para estilizar la pantalla principal (marcador, textos flotantes y
+        carteles como «Start!»). La elección se guarda en este navegador; todavía no se aplica al juego.
+        Cada tarjeta muestra la fuente en titular, marcador, nombres y caracteres.
+      </p>
+
+      <div class="controls">
+        <label>
+          Texto de prueba
+          <input id="preview-text" type="text" value="Start!" maxlength="24" autocomplete="off" />
+        </label>
+        <label>
+          Tamaño
+          <input id="preview-size" type="range" min="36" max="110" step="2" value="64" />
+          <span id="size-value">64px</span>
+        </label>
+        <span>Elegida: <span id="chosen-label">ninguna todavía</span></span>
+      </div>
+
+      <div class="grid" id="grid"></div>
+
+      <p class="hint">
+        Abre esta página con <code>npm run client</code> y luego <code>/typography-demo.html</code>,
+        o abre el fichero directamente. Necesita conexión la primera vez para cargar las fuentes
+        web; sin conexión se verán las fuentes alternativas del sistema.
+      </p>
+    </main>
+
+    <script>
+      const FONTS = [
+        { name: 'Orbitron', family: "'Orbitron', sans-serif", weight: 900, tag: 'Marcador futurista' },
+        { name: 'Russo One', family: "'Russo One', sans-serif", weight: 400, tag: 'Arcade robusto' },
+        { name: 'Rajdhani', family: "'Rajdhani', sans-serif", weight: 700, tag: 'HUD legible y técnico' },
+        { name: 'Audiowide', family: "'Audiowide', sans-serif", weight: 400, tag: 'Display neón' },
+        { name: 'Press Start 2P', family: "'Press Start 2P', monospace", weight: 400, tag: 'Píxel / CRT arcade' },
+        { name: 'Bangers', family: "'Bangers', cursive", weight: 400, tag: 'Cómic enérgico' },
+        { name: 'Luckiest Guy', family: "'Luckiest Guy', cursive", weight: 400, tag: 'Cartel cartoon' },
+        { name: 'Bungee', family: "'Bungee', cursive", weight: 400, tag: 'Bloque / señalética' },
+        { name: 'Cinzel', family: "'Cinzel', serif", weight: 900, tag: 'Elegante serif (contraste)' },
+        { name: 'Space Grotesk', family: "'Space Grotesk', sans-serif", weight: 700, tag: 'UI moderna' },
+        { name: 'JetBrains Mono', family: "'JetBrains Mono', monospace", weight: 700, tag: 'Mono para el marcador' },
+        { name: 'Oswald', family: "'Oswald', sans-serif", weight: 700, tag: 'Deportivo condensado' },
+      ];
+      const GLYPHS = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ abcdefghijklmnopqrstuvwxyz ñÑ 0123456789 ¡!¿? ·—';
+
+      const grid = document.getElementById('grid');
+      const previewText = document.getElementById('preview-text');
+      const previewSize = document.getElementById('preview-size');
+      const sizeValue = document.getElementById('size-value');
+      const chosenLabel = document.getElementById('chosen-label');
+
+      function storageGet(key) {
+        try { return localStorage.getItem(key); } catch { return null; }
+      }
+      function storageSet(key, value) {
+        try { localStorage.setItem(key, value); } catch { /* private mode: ignore */ }
+      }
+
+      let selectedName = storageGet('roundpong-selected-font') || 'Press Start 2P';
+
+      function applySelection() {
+        if (!FONTS.some((f) => f.name === selectedName)) selectedName = null;
+        chosenLabel.textContent = selectedName || 'ninguna todavía';
+        document.querySelectorAll('.card').forEach((card) => {
+          const isSelected = card.dataset.font === selectedName;
+          card.classList.toggle('selected', isSelected);
+          const btn = card.querySelector('.choose');
+          btn.textContent = isSelected ? 'Elegida ✓' : 'Elegir esta';
+        });
+      }
+
+      function selectFont(name) {
+        selectedName = name;
+        storageSet('roundpong-selected-font', name);
+        applySelection();
+      }
+
+      FONTS.forEach((font) => {
+        const card = document.createElement('article');
+        card.className = 'card';
+        card.dataset.font = font.name;
+        card.style.fontFamily = font.family;
+        card.style.fontWeight = String(font.weight);
+        card.innerHTML =
+          '<div class="card-head"><h2></h2><span class="tag"></span></div>' +
+          '<div class="headline"></div>' +
+          '<div class="score">Sets 2 — 1 · Points 4 — 3</div>' +
+          '<div class="names">Gus, Bot 2 · 03 : 02</div>' +
+          '<div class="glyphs"></div>' +
+          '<button type="button" class="choose">Elegir esta</button>';
+        card.querySelector('h2').textContent = font.name;
+        card.querySelector('.tag').textContent = font.tag;
+        card.querySelector('.headline').textContent = previewText.value || 'Start!';
+        card.querySelector('.glyphs').textContent = GLYPHS;
+        card.querySelector('.choose').addEventListener('click', () => selectFont(font.name));
+        grid.appendChild(card);
+      });
+      applySelection();
+
+      previewText.addEventListener('input', () => {
+        const text = previewText.value.trim() || 'Start!';
+        document.querySelectorAll('.headline').forEach((el) => { el.textContent = text; });
+      });
+
+      previewSize.addEventListener('input', () => {
+        document.documentElement.style.setProperty('--headline-size', previewSize.value + 'px');
+        sizeValue.textContent = previewSize.value + 'px';
+      });
+    </script>
+  </body>
+</html>

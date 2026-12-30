@@ -1,0 +1,711 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>RoundPong — Shader effects demo</title>
+    <style>
+      :root { color-scheme: dark; font-family: system-ui, -apple-system, 'Segoe UI', sans-serif; background: #0b1220; color: #e2e8f0; }
+      * { box-sizing: border-box; }
+      body { margin: 0; min-height: 100vh; display: flex; justify-content: center; padding: 24px 16px 40px; }
+      main { width: 100%; max-width: 980px; display: flex; flex-direction: column; gap: 14px; }
+      h1 { margin: 0; font-size: 1.6rem; }
+      .hint { margin: 0; color: #94a3b8; }
+      canvas { width: 100%; height: auto; display: block; border-radius: 10px; border: 1px solid #2b3a52; background: #0b1220; }
+      .row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+      .row > span { color: #94a3b8; font-size: 0.85rem; margin-right: 2px; }
+      button { font: inherit; border-radius: 999px; padding: 8px 14px; border: 1px solid #334155; background: #111c2e; color: #cbd5e1; cursor: pointer; }
+      button:hover { background: #1e293b; }
+      button.active { background: #2563eb; border-color: #2563eb; color: white; }
+      button.preset { background: #312e81; border-color: #4338ca; color: #e0e7ff; }
+      button.preset:hover { background: #3730a3; }
+      input[type='range'] { accent-color: #2563eb; width: 220px; }
+      #fallback { display: none; color: #fca5a5; }
+      code { color: #93c5fd; }
+    </style>
+  </head>
+  <body>
+    <main>
+      <h1>RoundPong — shader effects demo</h1>
+      <p class="hint">
+        Standalone WebGL test scene (not wired into the game yet). Toggle effects, try the presets,
+        then pick the look to port into the real client. The ball cycles: normal &rarr; universal (gold)
+        &rarr; demon (red, spiky). When the ball is lost past the back wall, a pixelate burst
+        steps up during the pause, holds briefly, then steps back down to clean at the next serve.
+      </p>
+      <p class="hint" id="phase-status">Rally…</p>
+
+      <canvas id="court" width="1200" height="675">Your browser does not support HTML canvas.</canvas>
+      <p id="fallback">WebGL is not available in this browser, so the shader demo cannot run.</p>
+
+      <div class="row" id="presets">
+        <span>Presets:</span>
+        <button type="button" data-preset="clean">Clean</button>
+        <button type="button" data-preset="neon">Neon glow</button>
+        <button type="button" data-preset="crt">Arcade CRT</button>
+        <button type="button" data-preset="chaos">Chaos (all)</button>
+      </div>
+
+      <div class="row" id="bg-effects">
+        <span>Background (30% opacity):</span>
+        <button type="button" data-bg="0">None</button>
+        <button type="button" data-bg="1">Waves</button>
+        <button type="button" data-bg="2">Diagonal stripes</button>
+        <button type="button" data-bg="3">Aurora plasma</button>
+        <button type="button" data-bg="4">Dot grid</button>
+        <button type="button" data-bg="5">Centre rings</button>
+        <button type="button" data-bg="6" class="active">Noise bands (bounce)</button>
+      </div>
+
+      <div class="row" id="effects">
+        <span>Effects:</span>
+        <button type="button" data-effect="glow">Glow</button>
+        <button type="button" data-effect="chroma" class="active">Chromatic aberration</button>
+        <button type="button" data-effect="barrel">Barrel distortion</button>
+        <button type="button" data-effect="wave">Wave distortion</button>
+        <button type="button" data-effect="crt">CRT scanlines + vignette</button>
+        <button type="button" data-effect="glitch">Glitch slices</button>
+        <button type="button" data-effect="trail" class="active">Ball trail</button>
+        <button type="button" data-effect="pixel" class="active">Pixelate on point lost</button>
+        <button type="button" data-effect="startText" class="active">Start! text</button>
+        <button type="button" data-effect="zoneArrows" class="active">Zone arrows</button>
+      </div>
+
+      <div class="row">
+        <label for="intensity">Intensity</label>
+        <input id="intensity" type="range" min="0" max="2" step="0.05" value="1" />
+        <span id="intensity-value">1.00×</span>
+      </div>
+
+      <p class="hint">Open via <code>npm run client</code> then <code>/shader-demo.html</code>, or open this file directly in a browser.</p>
+    </main>
+
+    <script>
+      const canvas = document.getElementById('court');
+      const fallback = document.getElementById('fallback');
+      const gl = canvas.getContext('webgl', { antialias: false, alpha: false });
+      if (!gl) {
+        fallback.style.display = 'block';
+        canvas.style.display = 'none';
+      }
+
+      const VERT = `
+        attribute vec2 a_pos;
+        void main() { gl_Position = vec4(a_pos, 0.0, 1.0); }
+      `;
+
+      const FRAG = `
+        precision highp float;
+        uniform vec2 u_res;
+        uniform float u_time;
+        uniform float u_intensity;
+        uniform float u_glow;
+        uniform float u_chroma;
+        uniform float u_barrel;
+        uniform float u_wave;
+        uniform float u_crt;
+        uniform float u_glitch;
+        uniform float u_trail;
+        uniform float u_pixel;
+        uniform float u_bgMode;
+        uniform vec2 u_bgMouse;
+        uniform float u_startText;
+        uniform float u_zoneArrows;
+        uniform sampler2D u_textTex;
+
+        const vec2 COURT = vec2(1200.0, 675.0);
+
+        float hash(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
+
+        // Rally timeline (seconds): serve from centre (0.75s to the first paddle),
+        // bounce to the far paddle (1.5s), then past that paddle to the back wall (1.5s):
+        // the point is lost at 3.75s. Short pause at centre until 4.45s, then the next serve
+        // starts and the pixel effect is already clear. Serve direction alternates each rally.
+        const float RALLY_CYCLE = 4.45;
+        const float POINT_AT = 3.75;
+
+        float serveDirAt(float tt) {
+          float n = floor(tt / RALLY_CYCLE);
+          return mod(n, 2.0) < 1.0 ? 1.0 : -1.0;
+        }
+
+        float ballDirX(float tt) {
+          float lt = mod(tt, RALLY_CYCLE);
+          float dir = serveDirAt(tt);
+          if (lt < 0.75) return dir;
+          if (lt < 2.25) return -dir;
+          if (lt < POINT_AT) return dir;
+          return 0.0; // pause between point and serve
+        }
+
+        // Stepped envelope over the 0.7s pause after a lost point:
+        //   3.75-4.00s  steps up   (6 steps, 0 -> 1)
+        //   4.00-4.20s  holds at full pixelation (0.2s)
+        //   4.20-4.45s  steps back down (6 steps, 1 -> 0)
+        // so the image is clean again exactly when the next serve starts.
+        float stepped(float x, float steps) {
+          return floor(clamp(x, 0.0, 1.0) * steps) / steps;
+        }
+
+        float pixelAmount(float tt) {
+          float lt = mod(tt, RALLY_CYCLE);
+          if (lt < POINT_AT) return 0.0;
+          float intoPause = lt - POINT_AT;
+          if (intoPause < 0.25) return stepped(intoPause / 0.25, 6.0);
+          if (intoPause < 0.45) return 1.0;
+          return 1.0 - stepped((intoPause - 0.45) / 0.25, 6.0);
+        }
+
+        vec2 ballPos(float tt) {
+          float lt = mod(tt, RALLY_CYCLE);
+          float dir = serveDirAt(tt);
+          float y = COURT.y * 0.5 + sin(tt * 1.9) * 170.0 + sin(tt * 5.1) * 35.0;
+          float firstX = dir > 0.0 ? 1090.0 : 110.0;
+          float farX = dir > 0.0 ? 110.0 : 1090.0;
+          float backX = dir > 0.0 ? 1192.0 : 8.0;
+          if (lt < 0.75) return vec2(mix(COURT.x * 0.5, firstX, lt / 0.75), y);
+          if (lt < 2.25) return vec2(mix(firstX, farX, (lt - 0.75) / 1.5), y);
+          if (lt < POINT_AT) return vec2(mix(farX, backX, (lt - 2.25) / 1.5), y);
+          return vec2(COURT.x * 0.5, COURT.y * 0.5); // parked at centre during the pause
+        }
+
+        float circle(vec2 p, vec2 c, float r) { return 1.0 - smoothstep(r - 1.5, r, length(p - c)); }
+
+        float rect(vec2 p, vec2 c, vec2 halfSize) {
+          vec2 d = max(abs(p - c) - halfSize, 0.0);
+          float outside = length(d);
+          vec2 q = abs(p - c) - halfSize;
+          float inside = max(q.x, q.y);
+          float dist = mix(inside, outside, step(0.0, inside));
+          return 1.0 - smoothstep(-1.5, 1.5, dist);
+        }
+
+        float segDist(vec2 p, vec2 a, vec2 b) {
+          vec2 pa = p - a;
+          vec2 ba = b - a;
+          float h = clamp(dot(pa, ba) / dot(ba, ba), 0.0, 1.0);
+          return length(pa - ba * h);
+        }
+
+        const float PI = 3.14159265;
+
+        vec2 rot(vec2 v, float a) {
+          return mat2(cos(a), -sin(a), sin(a), cos(a)) * v;
+        }
+
+        float bounceOut(float x) {
+          float n1 = 7.5625;
+          float d1 = 2.75;
+          if (x < 1.0 / d1) {
+            return n1 * x * x;
+          } else if (x < 2.0 / d1) {
+            x -= 1.5 / d1;
+            return n1 * x * x + 0.75;
+          } else if (x < 2.5 / d1) {
+            x -= 2.25 / d1;
+            return n1 * x * x + 0.9375;
+          } else {
+            x -= 2.625 / d1;
+            return n1 * x * x + 0.984375;
+          }
+        }
+
+        // psrdnoise2.glsl — periodic 2-D simplex noise by Stefan Gustavson and
+        // Ian McEwan (2021-12-02, MIT licence), ported verbatim from
+        // https://github.com/stegu/psrdnoise (local hash renamed to pHash).
+        float psrdnoise(vec2 x, vec2 period, float alpha, out vec2 gradient) {
+          vec2 uv = vec2(x.x + x.y * 0.5, x.y);
+          vec2 i0 = floor(uv);
+          vec2 f0 = fract(uv);
+          float cmp = step(f0.y, f0.x);
+          vec2 o1 = vec2(cmp, 1.0 - cmp);
+          vec2 i1 = i0 + o1;
+          vec2 i2 = i0 + vec2(1.0, 1.0);
+          vec2 v0 = vec2(i0.x - i0.y * 0.5, i0.y);
+          vec2 v1 = vec2(v0.x + o1.x - o1.y * 0.5, v0.y + o1.y);
+          vec2 v2 = vec2(v0.x + 0.5, v0.y + 1.0);
+          vec2 x0 = x - v0;
+          vec2 x1 = x - v1;
+          vec2 x2 = x - v2;
+          vec3 iu;
+          vec3 iv;
+          if (any(greaterThan(period, vec2(0.0)))) {
+            vec3 xw = vec3(v0.x, v1.x, v2.x);
+            vec3 yw = vec3(v0.y, v1.y, v2.y);
+            if (period.x > 0.0) xw = mod(vec3(v0.x, v1.x, v2.x), period.x);
+            if (period.y > 0.0) yw = mod(vec3(v0.y, v1.y, v2.y), period.y);
+            iu = floor(xw + 0.5 * yw + 0.5);
+            iv = floor(yw + 0.5);
+          } else {
+            iu = vec3(i0.x, i1.x, i2.x);
+            iv = vec3(i0.y, i1.y, i2.y);
+          }
+          vec3 pHash = mod(iu, 289.0);
+          pHash = mod((pHash * 51.0 + 2.0) * pHash + iv, 289.0);
+          pHash = mod((pHash * 34.0 + 10.0) * pHash, 289.0);
+          vec3 psi = pHash * 0.07482 + alpha;
+          vec3 gx = cos(psi);
+          vec3 gy = sin(psi);
+          vec2 g0 = vec2(gx.x, gy.x);
+          vec2 g1 = vec2(gx.y, gy.y);
+          vec2 g2 = vec2(gx.z, gy.z);
+          vec3 w = 0.8 - vec3(dot(x0, x0), dot(x1, x1), dot(x2, x2));
+          w = max(w, 0.0);
+          vec3 w2 = w * w;
+          vec3 w4 = w2 * w2;
+          vec3 gdotx = vec3(dot(g0, x0), dot(g1, x1), dot(g2, x2));
+          float n = dot(w4, gdotx);
+          vec3 w3 = w2 * w;
+          vec3 dw = -8.0 * w3 * gdotx;
+          vec2 dn0 = w4.x * g0 + dw.x * x0;
+          vec2 dn1 = w4.y * g1 + dw.y * x1;
+          vec2 dn2 = w4.z * g2 + dw.z * x2;
+          gradient = 10.9 * (dn0 + dn1 + dn2);
+          return 10.9 * n;
+        }
+
+        // "Start!" overlay envelope, keyed to the rally cycle (shows at each serve):
+        // bounce-in over 0.55s (bounceOut overshoots and settles), hold, fade 1.15-1.45s.
+        float textAlphaAt(float lt) {
+          if (lt > 1.45) return 0.0;
+          return smoothstep(0.0, 0.10, lt) * (1.0 - smoothstep(1.15, 1.45, lt));
+        }
+
+        float textScaleAt(float lt) {
+          float s = mix(0.35, 1.15, bounceOut(clamp(lt / 0.55, 0.0, 1.0)));
+          return s * mix(1.0, 0.82, smoothstep(1.15, 1.45, lt));
+        }
+
+        // Purple noise bands from the pasted shader, as a reusable function:
+        // aspect-corrected uv (y flipped, as scene() uses top-origin court coords),
+        // rotated -45 degrees; the mouse warps the noise phase and shifts the bands.
+        vec3 noiseBandColor(vec2 p) {
+          vec2 uv = p / COURT;
+          float t = u_time;
+          vec2 st = rot(vec2(uv.x * (COURT.x / COURT.y), 1.0 - uv.y), -PI / 4.0);
+          vec2 gradient;
+          float n = psrdnoise(vec2(1.5) * st, vec2(0.0), 1.2 * t + u_bgMouse.y * PI, gradient);
+          float lines = cos((st.x + n * 0.12 + u_bgMouse.x + 0.2) * PI);
+          return mix(vec3(0.071), vec3(0.561, 0.380, 0.682), bounceOut(lines * 0.5 + 0.5));
+        }
+
+        // Background variants (u_bgMode 1-6). The caller mixes the result at 30%
+        // over the base gradient, before grid/centre line/zone/paddles/ball are
+        // drawn, so gameplay elements always stay on top and readable.
+        vec3 backgroundEffect(vec2 p) {
+          float t = u_time;
+          vec2 uv = p / COURT;
+          vec3 col = vec3(0.02, 0.05, 0.10);
+
+          if (u_bgMode < 1.5) {
+            // 1: flowing contour waves.
+            float w = sin(p.x * 0.016 + sin(p.y * 0.010 + t * 0.6) * 2.2 - t * 1.1)
+                    + 0.6 * sin(p.y * 0.020 - t * 0.8);
+            float line = 1.0 - smoothstep(0.0, 0.22, abs(w - 0.9));
+            col = mix(col, vec3(0.10, 0.65, 0.85), line);
+          } else if (u_bgMode < 2.5) {
+            // 2: slow diagonal stripes.
+            float s = fract((p.x + p.y) * 0.012 - t * 0.06);
+            float stripe = smoothstep(0.0, 0.12, s) * (1.0 - smoothstep(0.12, 0.30, s));
+            col = mix(col, vec3(0.38, 0.25, 0.78), stripe);
+          } else if (u_bgMode < 3.5) {
+            // 3: aurora/plasma wash.
+            float v = sin(uv.x * 7.0 + t * 0.7)
+                    + sin(uv.y * 5.0 - t * 0.9)
+                    + sin((uv.x - uv.y) * 4.0 + t * 0.5);
+            float k = clamp(v / 3.0 * 0.5 + 0.5, 0.0, 1.0);
+            col = mix(vec3(0.05, 0.08, 0.25), vec3(0.15, 0.55, 0.65), k);
+            col = mix(col, vec3(0.45, 0.25, 0.75), pow(k, 3.0) * 0.7);
+          } else if (u_bgMode < 4.5) {
+            // 4: twinkling dot grid.
+            vec2 cell = floor(p / 54.0);
+            vec2 c = (cell + 0.5) * 54.0;
+            float h = hash(cell);
+            float tw = 0.5 + 0.5 * sin(t * 2.0 + h * 6.2831);
+            float d = 1.0 - smoothstep(2.0, 5.0, length(p - c));
+            vec3 dotCol = mix(vec3(0.15, 0.70, 0.90), vec3(0.55, 0.35, 0.95), fract(h * 7.0));
+            col = mix(col, dotCol, d * tw);
+          } else if (u_bgMode < 5.5) {
+            // 5: expanding rings from the centre.
+            vec2 q = (uv - 0.5) * vec2(1.5, 1.0);
+            float d = length(q);
+            float rings = pow(0.5 + 0.5 * sin(d * 30.0 - t * 3.5), 3.0);
+            col = mix(col, vec3(0.10, 0.60, 0.70), rings * (1.0 - smoothstep(0.30, 0.85, d)));
+          } else {
+            // 6: purple noise bands (ported from the pasted shader).
+            col = noiseBandColor(p);
+          }
+          return col;
+        }
+
+        vec3 scene(vec2 p) {
+          float t = u_time;
+
+          // Pixelate burst after a lost point: snap every sample to a coarse cell
+          // (block grows with Intensity) and posterize colours. Runs inside scene()
+          // so glow/chroma taps are pixelated too. 0 again at the serve.
+          float pxAmt = u_pixel * pixelAmount(t);
+          if (pxAmt > 0.001) {
+            float block = max(2.0, mix(2.0, 30.0 * u_intensity, pxAmt));
+            p = (floor(p / block) + 0.5) * block;
+          }
+
+          vec3 col = mix(vec3(0.043, 0.071, 0.125), vec3(0.016, 0.027, 0.055), p.y / COURT.y);
+
+          // Background effect at a fixed 30% opacity, under all gameplay elements.
+          if (u_bgMode > 0.5) col = mix(col, backgroundEffect(p), 0.30);
+
+          // Subtle court grid.
+          vec2 g = abs(fract(p / 60.0) - 0.5);
+          float gridLine = smoothstep(0.46, 0.5, max(g.x, g.y));
+          col += gridLine * 0.035;
+
+          // Centre dashed line.
+          if (abs(p.x - COURT.x * 0.5) < 1.5 && mod(p.y, 28.0) < 16.0) col += vec3(0.30, 0.35, 0.42);
+
+          // Active speed zone: one shaded cell of a 4x4 centre grid, changing every 5s.
+          float zonePhase = floor(t / 5.0);
+          float zoneCol = floor(hash(vec2(zonePhase, 1.0)) * 4.0);
+          float zoneRow = floor(hash(vec2(zonePhase, 2.0)) * 4.0);
+          bool boost = hash(vec2(zonePhase, 3.0)) > 0.5;
+          vec2 zoneMin = vec2(180.0 + zoneCol * 210.0, zoneRow * (COURT.y / 4.0));
+          vec2 zoneMax = zoneMin + vec2(210.0, COURT.y / 4.0);
+          float inZone = step(zoneMin.x, p.x) * step(p.x, zoneMax.x) * step(zoneMin.y, p.y) * step(p.y, zoneMax.y);
+          float pulse = 0.75 + 0.25 * sin(t * 5.0);
+          vec3 zoneColor = boost ? vec3(0.23, 0.51, 0.96) : vec3(0.13, 0.77, 0.37);
+          col += inZone * zoneColor * 0.18 * pulse;
+
+          // Little-arrow fill. Direction of the EFFECT, relative to ball travel:
+          // sky-blue boost arrows point and MARCH with the ball's current movement;
+          // green slow arrows point and MARCH against it. The pattern itself is
+          // translated along the arrow direction (not just a brightness wave),
+          // faster in boost zones than in slow zones.
+          if (inZone > 0.5 && u_zoneArrows > 0.5) {
+            float bdir = ballDirX(t);
+            if (abs(bdir) < 0.5) bdir = serveDirAt(t + RALLY_CYCLE); // pause: next serve direction
+            float arrowSign = boost ? bdir : -bdir;
+            vec2 cellUV = (p - zoneMin) / vec2(210.0, COURT.y / 4.0);
+            if (arrowSign < 0.0) cellUV.x = 1.0 - cellUV.x; // canonical arrow points +x
+            vec2 gridBase = cellUV * vec2(6.0, 5.0);
+            float marchSpeed = boost ? 3.0 : 1.5; // arrow cells per second, along +x canonical
+            vec2 gridUV = gridBase - vec2(t * marchSpeed, 0.0);
+            vec2 f = fract(gridUV) - 0.5;
+            float chevron = min(
+              segDist(f, vec2(0.28, 0.0), vec2(-0.25, -0.32)),
+              segDist(f, vec2(0.28, 0.0), vec2(-0.25, 0.32)));
+            float shaft = segDist(f, vec2(-0.38, 0.0), vec2(0.28, 0.0));
+            float arrow = max(
+              1.0 - smoothstep(0.055, 0.105, chevron),
+              1.0 - smoothstep(0.035, 0.075, shaft));
+            float flow = 0.55 + 0.45 * sin((gridBase.x - t * marchSpeed) * 1.4);
+            vec3 arrowColor = mix(zoneColor, vec3(1.0), 0.45) * (0.75 + 0.45 * flow);
+            // Arrow layer at 20% transparency (alpha 0.80), steady (no pulse on alpha).
+            col = mix(col, arrowColor, arrow * 0.80);
+          }
+
+          // Ball: cycles normal -> universal (gold) -> demon (red spikes) every 6s.
+          // Colour follows the receiving side of the current rally leg (0 in the pause).
+          float mode = mod(floor(t / 6.0), 3.0);
+          float dirX = ballDirX(t);
+          vec3 ballColor = dirX > 0.0 ? vec3(0.98, 0.56, 0.60) : vec3(0.22, 0.74, 0.97);
+          if (mode == 1.0) ballColor = vec3(0.98, 0.80, 0.08);
+          if (mode == 2.0) ballColor = vec3(0.94, 0.27, 0.27);
+          vec2 bp = ballPos(t);
+
+          // Trail: ghost balls along the same path.
+          if (u_trail > 0.5) {
+            for (int i = 1; i <= 7; i++) {
+              float k = float(i);
+              vec2 gp = ballPos(t - k * 0.045);
+              col += circle(p, gp, 11.0 * (1.0 - k * 0.07)) * ballColor * 0.10 * (1.0 - k / 8.0);
+            }
+          }
+
+          // Ball glow halo.
+          float halo = 1.0 - smoothstep(0.0, 46.0, length(p - bp));
+          col += halo * ballColor * 0.35;
+
+          // Ball body (spiky when demon).
+          float r = 11.0;
+          if (mode == 2.0) {
+            float ang = atan(p.y - bp.y, p.x - bp.x);
+            r += sin(ang * 10.0 + t * 6.0) * 4.0 + 3.0;
+          }
+          col = mix(col, ballColor, circle(p, bp, r));
+
+          // Paddles lag behind the ball; the receiving side is outlined.
+          vec3 leftColor = vec3(0.22, 0.74, 0.97);
+          vec3 rightColor = vec3(0.98, 0.44, 0.52);
+          float leftY = ballPos(t - 0.45).y;
+          float rightY = ballPos(t - 0.30).y;
+          float lh = rect(p, vec2(43.0, leftY), vec2(7.0, 55.0));
+          float rh = rect(p, vec2(1157.0, rightY), vec2(7.0, 55.0));
+          col = mix(col, leftColor, lh);
+          col = mix(col, rightColor, rh);
+          float outlineL = rect(p, vec2(43.0, leftY), vec2(10.0, 58.0)) - lh;
+          float outlineR = rect(p, vec2(1157.0, rightY), vec2(10.0, 58.0)) - rh;
+          if (dirX < 0.0 && mode != 2.0) col += clamp(outlineL, 0.0, 1.0) * vec3(0.9);
+          if (dirX > 0.0 && mode != 2.0) col += clamp(outlineR, 0.0, 1.0) * vec3(0.9);
+
+          // "Start!" overlay: u_textTex is a Canvas 2D text texture (white fill,
+          // black stroke outline, alpha silhouette). Inside the glyphs the fill
+          // is the purple noise-band shader brightened by a white layer (halo +
+          // fill lightened toward white); the stroke ring stays near-black.
+          float ltNow = mod(t, RALLY_CYCLE);
+          float tAlpha = u_startText * textAlphaAt(ltNow);
+          if (tAlpha > 0.001) {
+            vec2 center = vec2(COURT.x * 0.5, COURT.y * 0.44);
+            vec2 quad = vec2(1060.0, 265.0) * textScaleAt(ltNow);
+            vec2 local = rot(p - center, 0.07);
+            vec2 tuv = vec2(local.x, -local.y) / quad + 0.5; // court y is top-origin; texture was flipY-uploaded
+            if (tuv.x > 0.0 && tuv.x < 1.0 && tuv.y > 0.0 && tuv.y < 1.0) {
+              vec2 localS = rot(p - center - vec2(10.0, 12.0), 0.07);
+              vec2 tuvShadow = vec2(localS.x, -localS.y) / quad + 0.5;
+              float shadow = 0.0;
+              if (tuvShadow.x > 0.0 && tuvShadow.x < 1.0 && tuvShadow.y > 0.0 && tuvShadow.y < 1.0) {
+                shadow = texture2D(u_textTex, tuvShadow).a;
+              }
+              col = mix(col, vec3(0.0), shadow * tAlpha * 0.35);
+              // White luminosity layer: an expanded silhouette (sample uv shrunk
+              // toward the centre) drawn as a soft white halo behind the glyphs.
+              float glow = texture2D(u_textTex, (tuv - 0.5) * 0.90 + 0.5).a;
+              col = mix(col, vec3(1.0), glow * tAlpha * 0.8);
+              vec4 tx = texture2D(u_textTex, tuv);
+              float fill = step(0.35, dot(tx.rgb, vec3(0.3333333)));
+              // Brighten the band fill toward white so the letters glow lighter.
+              vec3 fillCol = mix(noiseBandColor(p), vec3(1.0), 0.8);
+              vec3 textCol = mix(vec3(0.03, 0.02, 0.08), fillCol, fill);
+              col = mix(col, textCol, tx.a * tAlpha);
+            }
+          }
+
+          // Posterize while pixelating, for a chunkier retro feel.
+          if (pxAmt > 0.001) {
+            vec3 poster = floor(col * 7.0 + 0.5) / 7.0;
+            col = mix(col, poster, pxAmt * 0.7);
+          }
+
+          return col;
+        }
+
+        vec3 applyGlow(vec2 p) {
+          vec3 sum = vec3(0.0);
+          float radius = 10.0 * u_intensity;
+          for (int i = 0; i < 8; i++) {
+            float a = float(i) * 0.7853981;
+            sum += scene(p + vec2(cos(a), sin(a)) * radius);
+            sum += scene(p + vec2(cos(a), sin(a)) * radius * 2.2);
+          }
+          return sum / 16.0;
+        }
+
+        void main() {
+          vec2 uv = gl_FragCoord.xy / u_res;
+          float t = u_time;
+
+          // Barrel distortion.
+          vec2 c = uv - 0.5;
+          vec2 duv = uv + c * dot(c, c) * u_barrel * 0.55 * u_intensity;
+
+          // Wave distortion.
+          duv.x += sin(duv.y * 42.0 + t * 3.0) * 0.0035 * u_wave * u_intensity;
+          duv.y += cos(duv.x * 34.0 - t * 2.2) * 0.0035 * u_wave * u_intensity;
+
+          // Glitch slices: whole horizontal bands jump sideways for a few frames.
+          float band = floor(duv.y * 24.0);
+          float bandHash = hash(vec2(band, floor(t * 12.0)));
+          if (u_glitch > 0.5 && bandHash > 0.93) {
+            duv.x += (bandHash - 0.965) * 2.4 * u_intensity;
+          }
+
+          vec2 p = vec2(duv.x * COURT.x, (1.0 - duv.y) * COURT.y);
+
+          vec3 col;
+          if (u_chroma > 0.5) {
+            float d = (1.5 + 5.0 * u_intensity);
+            col.r = scene(p + vec2(d, 0.0)).r;
+            col.g = scene(p).g;
+            col.b = scene(p - vec2(d, 0.0)).b;
+          } else {
+            col = scene(p);
+          }
+
+          // Cheap bloom approximation: blurred multi-tap of the same scene.
+          if (u_glow > 0.5) {
+            col += applyGlow(p) * 0.85 * u_intensity;
+          }
+
+          // CRT: scanlines, flicker and vignette.
+          if (u_crt > 0.5) {
+            float scan = 0.82 + 0.18 * sin(gl_FragCoord.y * 3.14159);
+            float flicker = 0.97 + 0.03 * sin(t * 47.0);
+            col *= scan * flicker;
+            float vig = 1.0 - smoothstep(0.45, 1.25, length(c * vec2(1.4, 1.0) * 2.0));
+            col *= mix(1.0, vig, 0.65);
+          }
+
+          gl_FragColor = vec4(clamp(col, 0.0, 1.0), 1.0);
+        }
+      `;
+
+      function compile(type, source) {
+        const shader = gl.createShader(type);
+        gl.shaderSource(shader, source);
+        gl.compileShader(shader);
+        if (!gl.getShaderParameter(shader, gl.COMPILE_STATUS)) {
+          console.error(gl.getShaderInfoLog(shader));
+          return null;
+        }
+        return shader;
+      }
+
+      // "Start!" mask texture: thick black stroke drawn first (the outline, kept
+      // near-black by the shader), then a white fill (shader recolours it with the
+      // noise bands). Alpha is the glyph silhouette.
+      function makeStartTexture() {
+        const c = document.createElement('canvas');
+        c.width = 1024;
+        c.height = 256;
+        const x = c.getContext('2d');
+        x.font = 'italic 900 176px system-ui, -apple-system, "Segoe UI", sans-serif';
+        x.textAlign = 'center';
+        x.textBaseline = 'middle';
+        x.lineJoin = 'round';
+        x.strokeStyle = '#000';
+        x.lineWidth = 34;
+        x.strokeText('Start!', 512, 140);
+        x.fillStyle = '#fff';
+        x.fillText('Start!', 512, 140);
+        const tex = gl.createTexture();
+        gl.bindTexture(gl.TEXTURE_2D, tex);
+        gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, true);
+        gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, c);
+        gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, false);
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR);
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+        gl.generateMipmap(gl.TEXTURE_2D);
+        return tex;
+      }
+
+      let program = null;
+      const uniforms = {};
+      if (gl) {
+        const vs = compile(gl.VERTEX_SHADER, VERT);
+        const fs = compile(gl.FRAGMENT_SHADER, FRAG);
+        if (vs && fs) {
+          program = gl.createProgram();
+          gl.attachShader(program, vs);
+          gl.attachShader(program, fs);
+          gl.linkProgram(program);
+          if (!gl.getProgramParameter(program, gl.LINK_STATUS)) {
+            console.error(gl.getProgramInfoLog(program));
+            program = null;
+          }
+        }
+        if (!program) {
+          fallback.style.display = 'block';
+          canvas.style.display = 'none';
+        }
+      }
+
+      if (program) {
+        gl.useProgram(program);
+        const buffer = gl.createBuffer();
+        gl.bindBuffer(gl.ARRAY_BUFFER, buffer);
+        gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1, -1, 3, -1, -1, 3]), gl.STATIC_DRAW);
+        const loc = gl.getAttribLocation(program, 'a_pos');
+        gl.enableVertexAttribArray(loc);
+        gl.vertexAttribPointer(loc, 2, gl.FLOAT, false, 0, 0);
+        for (const name of ['u_res', 'u_time', 'u_intensity', 'u_glow', 'u_chroma', 'u_barrel', 'u_wave', 'u_crt', 'u_glitch', 'u_trail', 'u_pixel', 'u_bgMode', 'u_bgMouse', 'u_startText', 'u_zoneArrows', 'u_textTex']) {
+          uniforms[name] = gl.getUniformLocation(program, name);
+        }
+        gl.activeTexture(gl.TEXTURE0);
+        gl.bindTexture(gl.TEXTURE_2D, makeStartTexture());
+        gl.uniform1i(uniforms.u_textTex, 0);
+        gl.viewport(0, 0, canvas.width, canvas.height);
+      }
+
+      let bgMode = 6; // Noise bands; the shader mixes the selected background at 30% opacity.
+      const bgMouse = [0.5, 0.5]; // Normalized, y up from the bottom (like the editor's u_mouse).
+      canvas.addEventListener('pointermove', (event) => {
+        const rect = canvas.getBoundingClientRect();
+        if (rect.width > 0 && rect.height > 0) {
+          bgMouse[0] = Math.min(1, Math.max(0, (event.clientX - rect.left) / rect.width));
+          bgMouse[1] = Math.min(1, Math.max(0, 1 - (event.clientY - rect.top) / rect.height));
+        }
+      });
+      document.querySelectorAll('#bg-effects button').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          bgMode = Number(btn.dataset.bg);
+          document.querySelectorAll('#bg-effects button').forEach((b) => b.classList.toggle('active', b === btn));
+        });
+      });
+
+      const effects = { glow: false, chroma: true, barrel: false, wave: false, crt: false, glitch: false, trail: true, pixel: true, startText: true, zoneArrows: true };
+      const effectButtons = new Map();
+      document.querySelectorAll('#effects button').forEach((btn) => {
+        effectButtons.set(btn.dataset.effect, btn);
+        btn.addEventListener('click', () => {
+          effects[btn.dataset.effect] = !effects[btn.dataset.effect];
+          btn.classList.toggle('active', effects[btn.dataset.effect]);
+        });
+      });
+
+      const presets = {
+        clean: { glow: false, chroma: false, barrel: false, wave: false, crt: false, glitch: false, trail: true, pixel: false, startText: false, zoneArrows: false },
+        neon: { glow: true, chroma: true, barrel: false, wave: false, crt: false, glitch: false, trail: true, pixel: true, startText: true, zoneArrows: true },
+        crt: { glow: false, chroma: true, barrel: true, wave: false, crt: true, glitch: false, trail: true, pixel: true, startText: true, zoneArrows: true },
+        chaos: { glow: true, chroma: true, barrel: true, wave: true, crt: true, glitch: true, trail: true, pixel: true, startText: true, zoneArrows: true },
+      };
+      document.querySelectorAll('#presets button').forEach((btn) => {
+        btn.classList.add('preset');
+        btn.addEventListener('click', () => {
+          Object.assign(effects, presets[btn.dataset.preset]);
+          for (const [key, el] of effectButtons) el.classList.toggle('active', Boolean(effects[key]));
+        });
+      });
+
+      const phaseStatus = document.getElementById('phase-status');
+      const intensityInput = document.getElementById('intensity');
+      const intensityValue = document.getElementById('intensity-value');
+      intensityInput.addEventListener('input', () => {
+        intensityValue.textContent = Number(intensityInput.value).toFixed(2) + '×';
+      });
+
+      function frame(now) {
+        requestAnimationFrame(frame);
+        if (!program) return;
+        gl.uniform2f(uniforms.u_res, canvas.width, canvas.height);
+        gl.uniform1f(uniforms.u_time, now / 1000);
+        gl.uniform1f(uniforms.u_intensity, Number(intensityInput.value));
+        gl.uniform1f(uniforms.u_glow, effects.glow ? 1 : 0);
+        gl.uniform1f(uniforms.u_chroma, effects.chroma ? 1 : 0);
+        gl.uniform1f(uniforms.u_barrel, effects.barrel ? 1 : 0);
+        gl.uniform1f(uniforms.u_wave, effects.wave ? 1 : 0);
+        gl.uniform1f(uniforms.u_crt, effects.crt ? 1 : 0);
+        gl.uniform1f(uniforms.u_glitch, effects.glitch ? 1 : 0);
+        gl.uniform1f(uniforms.u_trail, effects.trail ? 1 : 0);
+        gl.uniform1f(uniforms.u_pixel, effects.pixel ? 1 : 0);
+        gl.uniform1f(uniforms.u_bgMode, bgMode);
+        gl.uniform2f(uniforms.u_bgMouse, bgMouse[0], bgMouse[1]);
+        gl.uniform1f(uniforms.u_startText, effects.startText ? 1 : 0);
+        gl.uniform1f(uniforms.u_zoneArrows, effects.zoneArrows ? 1 : 0);
+        gl.drawArrays(gl.TRIANGLES, 0, 3);
+
+        // Phase label: same cycle constants as the shader (4.45s rally+pause, point at 3.75s, step-down from 4.20s).
+        const lt = (now / 1000) % 4.45;
+        const text = lt >= 4.20
+          ? 'Pixel effect stepping back down… clean at the serve.'
+          : lt >= 3.75
+            ? 'Point lost — pixel effect stepping up…'
+            : lt < 1.45
+              ? 'Serve — "Start!" (bounce-in, then fade)'
+              : 'Rally… point lost at the back wall in ' + Math.max(0, 3.75 - lt).toFixed(1) + 's';
+        if (phaseStatus.textContent !== text) phaseStatus.textContent = text;
+      }
+      requestAnimationFrame(frame);
+    </script>
+  </body>
+</html>

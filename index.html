@@ -4,6 +4,9 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>RoundPong</title>
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link href="https://fonts.googleapis.com/css2?family=Press+Start+2P&display=swap" rel="stylesheet" />
   </head>
   <body>
     <main id="app">
@@ -69,17 +72,26 @@
       </section>
 
       <section id="game" class="panel hidden">
-        <div class="hud">
-          <span id="left-names"></span>
-          <span id="score"></span>
-          <span id="right-names"></span>
+        <div class="court-wrap">
+          <canvas id="court" width="1200" height="675"></canvas>
+          <canvas id="postfx" class="hidden" width="1200" height="675" aria-hidden="true"></canvas>
+          <div class="hud hud-floating">
+            <span id="left-names"></span>
+            <span id="score"></span>
+            <span id="right-names"></span>
+          </div>
+          <div id="score-pop-left" class="score-pop left" aria-hidden="true"></div>
+          <div id="score-pop-right" class="score-pop right" aria-hidden="true"></div>
+          <p id="game-error" class="error error-floating"></p>
+          <p id="game-status" class="status status-floating"></p>
+          <div class="settings-wrap">
+            <button id="settings-btn" class="settings-btn" type="button" aria-label="Settings" aria-haspopup="true" aria-expanded="false">⚙</button>
+            <div id="settings-menu" class="settings-menu hidden" role="menu">
+              <button id="again" type="button" class="hidden">End match</button>
+              <button id="quit-to-menu" type="button">Exit to menu</button>
+            </div>
+          </div>
         </div>
-        <canvas id="court" width="1200" height="675"></canvas>
-        <p id="game-status" class="status"></p>
-        <div class="row">
-          <button id="again" type="button" class="hidden">End match</button>
-        </div>
-        <p id="game-error" class="error"></p>
       </section>
     </main>
     <script type="module" src="/src/main.ts"></script>

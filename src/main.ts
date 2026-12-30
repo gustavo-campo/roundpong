@@ -28,6 +28,7 @@ import {
   type Side,
 } from '../shared/simulation';
 import { MAX_BOTS, playerColor, type ClientMessage, type PlayerView, type RoomSummary, type RoomView, type ServerMessage } from '../shared/protocol';
+import { createPostFx } from './postfx';
 
 // Dev: the Vite client talks to the game server on port 3000.
 // Production: the same server serves the client, so use the same origin (wss on https).
@@ -83,15 +84,29 @@ const scoreEl = el<HTMLElement>('score');
 const gameStatus = el<HTMLParagraphElement>('game-status');
 const gameError = el<HTMLParagraphElement>('game-error');
 const againBtn = el<HTMLButtonElement>('again');
+const settingsBtn = el<HTMLButtonElement>('settings-btn');
+const settingsMenu = el<HTMLElement>('settings-menu');
+const quitToMenuBtn = el<HTMLButtonElement>('quit-to-menu');
+const scorePopLeft = el<HTMLElement>('score-pop-left');
+const scorePopRight = el<HTMLElement>('score-pop-right');
 const canvas = el<HTMLCanvasElement>('court');
 // Opaque court and lower composition latency.
 const ctx = canvas.getContext('2d', { alpha: false, desynchronized: true })!;
+// WebGL post-processing overlay (preset from shader-demo.html). Null when WebGL
+// is unavailable: the plain Canvas 2D court below is shown unchanged.
+const postfxCanvas = el<HTMLCanvasElement>('postfx');
+const postFx = createPostFx(postfxCanvas, canvas);
+if (postFx) postfxCanvas.classList.remove('hidden');
 
 let ws: WebSocket | null = null;
 let playerId = '';
 let room: RoomView | null = null;
 let availableRooms: RoomSummary[] = [];
 let state: GameState | null = null;
+/** True while an intentional exit to the menu closes the socket (no error). */
+let intentionalQuit = false;
+/** Last points shown by the big score pops; null until the first score of a match. */
+let lastScorePopPoints: { left: number; right: number } | null = null;
 
 // Single-player mode runs the simulation locally, without a server room.
 let singleMode = false;
@@ -144,7 +159,8 @@ function connect(): Promise<WebSocket> {
         state = null;
         resetSnapshots();
         showScreen('menu');
-        menuError.textContent = 'Connection lost.';
+        menuError.textContent = intentionalQuit ? '' : 'Connection lost.';
+        intentionalQuit = false;
       }
     });
   });
@@ -309,6 +325,26 @@ function renderLobby(): void {
   }
 }
 
+/** Briefly show the current points huge over each half when the score changes. */
+function showScorePops(points: { left: number; right: number }): void {
+  if (lastScorePopPoints && lastScorePopPoints.left === points.left && lastScorePopPoints.right === points.right) {
+    return;
+  }
+  const changed = lastScorePopPoints !== null;
+  lastScorePopPoints = { left: points.left, right: points.right };
+  if (!changed) return;
+  const pops: Array<[HTMLElement, number]> = [
+    [scorePopLeft, points.left],
+    [scorePopRight, points.right],
+  ];
+  for (const [node, value] of pops) {
+    node.textContent = String(value);
+    node.classList.remove('show');
+    void node.offsetWidth; // restart the CSS animation
+    node.classList.add('show');
+  }
+}
+
 function updateHud(): void {
   if (!room) return;
   const left = room.players.filter((p) => p.side === 'left').map((p) => p.name);
@@ -323,6 +359,7 @@ function updateHud(): void {
     `Sets ${s.sets.left} - ${s.sets.right} | Points ${s.points.left} - ${s.points.right}` +
       (!singleMode && rttMs > 0 ? ` | Ping ${Math.round(rttMs)} ms` : ''),
   );
+  showScorePops(s.points);
 
   const me = myPlayer();
   const isHost = Boolean(me?.isHost);
@@ -774,6 +811,8 @@ let tickClockOffset: number | null = null;
 /** Forget the buffered states (new room, new match, lost connection). */
 function resetSnapshots(): void {
   snapshots.length = 0;
+  lastScorePopPoints = null;
+  postFx?.resetTracking();
   resetPrediction();
   tickClockOffset = null;
   ballTrail.length = 0;
@@ -833,7 +872,7 @@ function shouldSnap(from: Snapshot, to: Snapshot): boolean {
 
 // Room lookup caches. They are rebuilt only when the room or the DPR changes,
 // not on every frame.
-const LABEL_FONT = '600 16px system-ui, sans-serif';
+const LABEL_FONT = '12px "Press Start 2P", monospace';
 const LABEL_COLOR = '#cbd5e1';
 const LABEL_PAD = 4;
 
@@ -886,6 +925,7 @@ function setupCanvas(): void {
   viewDpr = Math.min(window.devicePixelRatio || 1, 2);
   canvas.width = Math.round(COURT_WIDTH * viewDpr);
   canvas.height = Math.round(COURT_HEIGHT * viewDpr);
+  postFx?.resize(canvas.width, canvas.height);
   ctx.setTransform(viewDpr, 0, 0, viewDpr, 0, 0);
 
   background.width = canvas.width;
@@ -1148,12 +1188,71 @@ function draw(now: number): void {
     ctx.arc(bx, by, BALL_RADIUS, 0, Math.PI * 2);
     ctx.stroke();
   }
+
+  // Post-processing preset (dot grid, zone arrows, Start!, pixelate, CRT...).
+  postFx?.frame(s, now);
 }
 
 setupCanvas();
+// Re-render cached name labels once the display font arrives (falls back to
+// monospace until then, and forever if the font cannot load).
+if (document.fonts) {
+  void document.fonts.load('12px "Press Start 2P"').then(() => cacheRoomLookup()).catch(() => undefined);
+}
 requestAnimationFrame(draw);
 
 // ---------- UI events ----------
+
+function closeSettingsMenu(): void {
+  settingsMenu.classList.add('hidden');
+  settingsBtn.setAttribute('aria-expanded', 'false');
+}
+
+settingsBtn.addEventListener('click', (event) => {
+  event.stopPropagation();
+  const nowHidden = settingsMenu.classList.toggle('hidden');
+  settingsBtn.setAttribute('aria-expanded', String(!nowHidden));
+});
+settingsMenu.addEventListener('click', (event) => event.stopPropagation());
+document.addEventListener('click', closeSettingsMenu);
+document.addEventListener('keydown', (event) => {
+  if (event.key === 'Escape') closeSettingsMenu();
+});
+
+/** Leave the room/match and return to the main menu (gear menu option). */
+function exitToMenu(): void {
+  closeSettingsMenu();
+  if (singleMode) {
+    stopSingleLoop();
+    singleResetMatch();
+    singlePlayers = [];
+    singleMode = false;
+    singleHumanId = '';
+    playerId = '';
+    room = null;
+    state = null;
+    resetSnapshots();
+    resetInput();
+    singleSection.classList.add('hidden');
+    multiSection.classList.add('hidden');
+    menuError.textContent = '';
+    showScreen('menu');
+    return;
+  }
+  intentionalQuit = true;
+  send({ type: 'leaveRoom' });
+  if (ws) {
+    ws.close(); // the close handler returns to the menu without an error
+  } else {
+    room = null;
+    state = null;
+    resetSnapshots();
+    resetInput();
+    showScreen('menu');
+  }
+}
+
+quitToMenuBtn.addEventListener('click', exitToMenu);
 
 singleBtn.addEventListener('click', () => {
   singleMode = false;
@@ -1256,6 +1355,7 @@ startBtn.addEventListener('click', () => {
 });
 
 againBtn.addEventListener('click', () => {
+  closeSettingsMenu();
   if (singleMode) {
     singleBackToLobby();
   } else {
