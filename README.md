@@ -17,21 +17,21 @@ A 2D multiplayer web game based on Pong. Players join a room and split into two 
 - **Ice ball**: light blue, with spikes. The paddle that touches it freezes for a turn: three ball crossings of the centre line. A frozen paddle cannot move and ignores input.
 - **Mirror ball**: purple, with two small arrows (one up, one down). The paddle that touches it gets reversed controls for a turn: three ball crossings of the centre line, or until a point is lost, whichever comes first.
 - **Effects and points**: touching the ice or mirror ball does not score. A lost point resets the freeze and the reversed controls on every paddle. The mirror ball arranges no special effect for bots: a bot with reversed controls sends the opposite input, so it still moves where it wants.
-- **Speed zones**: the centre of the court is split into an invisible grid of 4 by 4 cells. The grid starts and ends between the paddle columns, so a zone never touches a paddle. At random intervals one random cell activates for a few seconds and shows a shaded colour. A blue cell speeds the ball up by 20% when the ball enters it. A green cell slows the ball down by 20%. The zone fades after the ball enters it, or when its time runs out. A point clears the active zone. The zone and the ball speed are part of the shared server state, so every player sees the same zone and the same speed.
+- **Speed zones**: the centre of the court is split into an invisible grid of 4 by 4 cells. The grid starts and ends between the paddle columns, so a zone never touches a paddle. At random intervals one random cell activates, shaded with no border and filled with the words **FAST ZONE** (blue) or **SLOW ZONE** (green) stretched over the whole cell. Entering a blue cell speeds the ball up by 40%; entering a green cell slows it down by 40%. The arrow/word flow direction is fixed when the zone appears: with the incoming ball's travel for boost, against it for slow. Each appearance lasts two centre-line crossings; the zone also fades after the ball enters it, when its safety time cap runs out, or when a point is scored. The zone and the ball speed are part of the shared server state, so every player sees the same zone and the same speed.
 - **Match format**: best of 5 sets. Each set is first to 5 points. A side wins the match at 3 sets.
 - **Start**: the host (the first player in the room) starts the match.
 - **Join**: by room code. Players type a username only; there are no accounts yet.
 - **Controls**: one player per screen. Up and Down arrows (or W/S) move your paddle. On a touch screen, press and drag on the court to move the paddle toward your finger.
-- **Graphics**: simple vector graphics on Canvas 2D (rectangles, circles, lines), flat colours, one colour per player. Paddles that do not have to respond are dimmed, the responder paddle has an outline, and the ball uses the responder's colour.
+- **Graphics**: simple vector graphics on Canvas 2D (rectangles, circles, lines), flat colours, one colour per player, with a WebGL post-processing pass on top (see below). Paddles that do not have to respond are dimmed, the responder paddle has an outline, and the ball uses the responder's colour. Display type is Press Start 2P (loaded from Google Fonts, monospace fallback); long help text stays in a readable system sans.
 - **Language**: all code, interface text and documentation are in English.
 
 ## Stack
 
-- **Client**: TypeScript + Vite + Canvas 2D (`src/`).
+- **Client**: TypeScript + Vite + Canvas 2D with a WebGL post-processing pass (`src/main.ts`, `src/postfx.ts`), synthesized WebAudio sound effects (`src/sound.ts`).
 - **Server**: Node.js + `ws`, authoritative server (`server/`). The server owns the game state.
 - **Shared simulation**: TypeScript module used by client and server (`shared/simulation.ts`).
 - **Protocol**: message types shared by client and server (`shared/protocol.ts`).
-- **Hosting**: static client on AWS Amplify Hosting; WebSocket server on a long-running host (AWS EC2, Cloudflare Durable Objects or Render). See `.agents/skills/deployment-hosting/SKILL.md`.
+- **Hosting**: one Node server serves the built client from `dist/` and the WebSocket on `/ws` (see `render.yaml` for the Render deployment). See `.agents/skills/deployment-hosting/SKILL.md`.
 
 ## How to run
 
@@ -48,7 +48,7 @@ npm run dev
 Or start them in two terminals:
 
 ```sh
-npm run server   # WebSocket server on ws://127.0.0.1:3000 (watches files)
+npm run server   # WebSocket server on ws://127.0.0.1:3000/ws (watches files)
 npm run client   # Vite dev server on http://127.0.0.1:5173
 ```
 
@@ -61,7 +61,7 @@ To test alone, the host sets the number of **AI players** (0 to 8) in the lobby 
 To play from another device on the same network, the client needs the server address. Set `VITE_WS_URL` before starting the client:
 
 ```sh
-VITE_WS_URL=ws://<server-ip>:3000 npm run client
+VITE_WS_URL=ws://<server-ip>:3000/ws npm run client
 ```
 
 ### Other commands
@@ -78,33 +78,43 @@ npm run test:sim   # Browser-free checks of the shared simulation
 | Variable | Where | Default | Purpose |
 | --- | --- | --- | --- |
 | `ROUNDPONG_PORT` | Server | `3000` | WebSocket server port. |
-| `VITE_WS_URL` | Client | `ws://<hostname>:3000` | WebSocket server URL. Use `wss://` when published. |
+| `VITE_WS_URL` | Client | Dev: `ws://<hostname>:3000/ws`; production: same-origin `/ws` | WebSocket server URL. Use `wss://` when published. |
 
 ## What the first version does
 
-- Server-authoritative simulation at 60 ticks per second, state sent 60 times per second.
+- Server-authoritative simulation at 60 ticks per second, state sent 30 times per second.
 - Rooms by 4-character code, no player limit, username only, host start.
 - Automatic team split, kept balanced when players join or leave. Each player has a different paddle colour.
-- AI players added by the host in the lobby (0 to 8), with a simple ball-prediction bot.
+- AI players added by the host in the lobby (0 to 8), with a simple ball-prediction bot. A local Single Player mode runs the same simulation in the browser without a server room, and the menu also lists open rooms.
 - Free paddle movement in columns 5 px apart for any split (1v1, 2v2, 1v3, and more). Paddles accelerate up to their top speed, and the paddle that returns a serve gets a movement boost.
 - Ball colour change and random responder each time the ball crosses the centre line. A crossing can also make the ball universal (gold); then any paddle on the receiving side can return it. At random intervals a special ball appears: the demon ball (red, with spikes), the ice ball (light blue, with spikes) or the mirror ball (purple, with two arrows). Nobody may return them and they bounce off the back wall. Touching the demon ball loses the point for that paddle; touching the ice ball freezes that paddle for three centre-line crossings; touching the mirror ball reverses that paddle's controls for three centre-line crossings or until a point is lost.
+- Speed zones with FAST ZONE / SLOW ZONE words (no border): direction fixed at spawn, two centre-line crossings per appearance, and a 40% speed change when the ball enters the zone.
+- When the ball transforms, a flying label announces it: ICE BALL!, FIRE BALL! (demon), MIRROR BALL! and BONUS BALL! (universal), rising from the bottom centre to the top at 20% opacity.
 - Best of 5 sets, 5 points per set, 1.5 second pause between sets.
 - Match state resets to the lobby when the host presses **Back to lobby**.
 - If a player disconnects during a match, the match stops and the room returns to the lobby.
-- The client interpolates between server updates, so motion is smooth at any refresh rate.
+- The client interpolates between server updates and predicts the local paddle (reconciled against the server, with a ping/RTT readout), so motion is smooth at any refresh rate.
 - The canvas renders at device resolution (up to 2x). The court background and the name labels are cached. The ball and the paddles have short trails.
-- No prediction or reconnection yet.
+- A WebGL post-processing preset (intensity 0.20) runs over the Canvas 2D court: twinkling dot-grid background (30%, background pixels only), chromatic aberration, barrel distortion, CRT scanlines/vignette, a stepped pixelate burst when a point is lost, and a noise-band "START!" at match start. Without WebGL, the plain Canvas 2D court is shown.
+- The game screen is fullscreen with no page scroll: the floating top bar shows names and score, huge score numbers pop over each half when the score changes, and a gear button (top right) opens a menu with End match/Back to lobby (host), a Sound on/off toggle and Exit to menu. Explanatory playing subtitles are disabled; set/match results still appear in the floating pill.
+- Synthesized 8-bit sound effects (WebAudio, no assets): UI clicks, paddle/wall hits, serves, score up/down by side, zone consumption, ball transformations, and set/match jingles. Sound can be toggled in the gear menu and the choice persists.
+- The main menu title, username box, mode buttons and bot stepper are centred; an 8-bit on-screen keyboard sits under the username box, works by click and lights up with the physical keyboard.
+- No reconnection yet.
 
 ## Project structure
 
 ```
 index.html              Client entry page
-src/main.ts             Client logic: WebSocket, lobby, input, Canvas drawing
+src/main.ts             Client logic: WebSocket, lobby, input, Canvas drawing, HUD events
+src/postfx.ts           WebGL post-processing preset over the Canvas 2D court
+src/sound.ts            Synthesized WebAudio sound effects
 src/style.css           Client styles
 server/index.ts         Authoritative WebSocket server: rooms, groups, game loop
 shared/simulation.ts    Deterministic Pong simulation shared by both sides
 shared/protocol.ts      Client/server message types
 scripts/sim-check.ts    Simulation checks (movement, bounce, responder, special balls, scoring, determinism)
+shader-demo.html        Standalone shader-effects playground (not part of the game)
+typography-demo.html    Font specimen page used to choose Press Start 2P
 .agents/skills/         Agent skills for the project
 ```
 

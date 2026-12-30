@@ -2,11 +2,12 @@
 
 ## Done (first version)
 
-- Authoritative WebSocket server, 60 Hz simulation, 60 Hz state updates.
-- Rooms by 4-character code, capacity 4, username only, host starts the match.
-- Free groups, free paddle movement in columns 5 px apart, random responder with ball colour (1v1, 2v2, 1v3), best of 5 sets to 5 points.
+- Authoritative WebSocket server, 60 Hz simulation, 30 Hz state updates.
+- Rooms by 4-character code, no fixed player limit (host adds 0 to 8 bots), username only, host starts the match. Local Single Player mode and an open-rooms browser in the menu.
+- Free groups, free paddle movement in columns 5 px apart, random responder with ball colour (1v1, 2v2, 1v3), universal and special balls (demon, ice, mirror), speed zones with FAST ZONE / SLOW ZONE words, best of 5 sets to 5 points.
 - Ball serves automatically about 1 second after a point, toward the side that lost the point.
-- Pending manual check: full match in two browser tabs, 2v2 / 1v3 columns, and the responder highlight.
+- Fullscreen game layout (floating score bar, score pops, gear menu), Press Start 2P display type, WebGL post-processing preset, synthesized sound effects, and own-paddle prediction with interpolation.
+- Still to check manually in a few combinations: crowded paddle columns, narrow/portrait screens, and muted/offline font fallback.
 
 ## Next: Discord integration
 
@@ -119,7 +120,7 @@ Spaces (need PRO), Heroku (no free plan).
 ### Status of the guide
 
 - [ ] Phase 0: Discord app, `.env`, prerequisites
-- [ ] Phase 1: one Node server for HTTP, static client and WebSocket on `/ws`
+- [x] Phase 1: one Node server for HTTP, static client and WebSocket on `/ws`
 - [ ] Phase 2: `POST /api/token` on the server (code exchange, `/users/@me`, session)
 - [ ] Phase 3: Embedded App SDK on the client (browser mode kept)
 - [ ] Phase 4: rooms by Discord activity instance, no name or code typed
@@ -131,5 +132,5 @@ Spaces (need PRO), Heroku (no free plan).
 
 - Publish the browser version (client on Cloudflare Pages or another static host, server on a single-server host).
 - Touch controls: already done on the canvas; check the layout inside the Discord mobile app.
-- Netcode: prediction, interpolation, reconciliation, reconnection.
+- Netcode: own-paddle prediction, interpolation and reconciliation are done; reconnection remains.
 - Optional: move the server to Cloudflare Workers + Durable Objects if traffic stays low and always-on time matters.

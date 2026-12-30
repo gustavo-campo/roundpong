@@ -21,14 +21,17 @@ import {
   stepPaddle,
   botDirection,
   zoneBounds,
+  type BallKind,
   type Direction,
   type GameState,
   type Inputs,
   type Phase,
   type Side,
+  type ZoneKind,
 } from '../shared/simulation';
 import { MAX_BOTS, playerColor, type ClientMessage, type PlayerView, type RoomSummary, type RoomView, type ServerMessage } from '../shared/protocol';
 import { createPostFx } from './postfx';
+import { isSoundEnabled, playSound, setSoundEnabled } from './sound';
 
 // Dev: the Vite client talks to the game server on port 3000.
 // Production: the same server serves the client, so use the same origin (wss on https).
@@ -90,6 +93,8 @@ const againBtn = el<HTMLButtonElement>('again');
 const settingsBtn = el<HTMLButtonElement>('settings-btn');
 const settingsMenu = el<HTMLElement>('settings-menu');
 const quitToMenuBtn = el<HTMLButtonElement>('quit-to-menu');
+const soundToggleBtn = el<HTMLButtonElement>('sound-toggle');
+const ballAnnounce = el<HTMLElement>('ball-announce');
 const scorePopLeft = el<HTMLElement>('score-pop-left');
 const scorePopRight = el<HTMLElement>('score-pop-right');
 const canvas = el<HTMLCanvasElement>('court');
@@ -110,6 +115,20 @@ let state: GameState | null = null;
 let intentionalQuit = false;
 /** Last points shown by the big score pops; null until the first score of a match. */
 let lastScorePopPoints: { left: number; right: number } | null = null;
+/** Last ball kind seen by the HUD, for flying transformation announcements. */
+let lastBallKind: BallKind | null = null;
+
+/** Previous snapshot data used to detect sound events (hits, zones, phases). */
+interface PrevSoundState {
+  vx: number;
+  vy: number;
+  x: number;
+  y: number;
+  phase: Phase;
+  pointsTotal: number;
+  zoneRect: { minX: number; minY: number; maxX: number; maxY: number; kind: ZoneKind } | null;
+}
+let prevSoundState: PrevSoundState | null = null;
 
 // Single-player mode runs the simulation locally, without a server room.
 let singleMode = false;
@@ -329,13 +348,18 @@ function renderLobby(): void {
 }
 
 /** Briefly show the current points huge over each half when the score changes. */
-function showScorePops(points: { left: number; right: number }): void {
+function showScorePops(points: { left: number; right: number }, phase: Phase): void {
   if (lastScorePopPoints && lastScorePopPoints.left === points.left && lastScorePopPoints.right === points.right) {
     return;
   }
-  const changed = lastScorePopPoints !== null;
+  const prevPoints = lastScorePopPoints;
   lastScorePopPoints = { left: points.left, right: points.right };
-  if (!changed) return;
+  if (!prevPoints) return;
+  if (phase === 'playing') {
+    const scorer =
+      points.left > prevPoints.left ? 'left' : points.right > prevPoints.right ? 'right' : null;
+    if (scorer) playSound(scorer === myPlayer()?.side ? 'scoreGood' : 'scoreBad');
+  }
   const pops: Array<[HTMLElement, number]> = [
     [scorePopLeft, points.left],
     [scorePopRight, points.right],
@@ -346,6 +370,99 @@ function showScorePops(points: { left: number; right: number }): void {
     void node.offsetWidth; // restart the CSS animation
     node.classList.add('show');
   }
+}
+
+const BALL_ANNOUNCE_LABELS: Record<BallKind, string | null> = {
+  normal: null,
+  ice: 'ICE BALL!',
+  demon: 'FIRE BALL!',
+  mirror: 'MIRROR BALL!',
+  universal: 'BONUS BALL!',
+};
+
+/** Fly in a big label when the ball transforms into a special/bonus kind. */
+function showBallAnnounce(kind: BallKind): void {
+  if (kind === lastBallKind) return;
+  lastBallKind = kind;
+  const label = BALL_ANNOUNCE_LABELS[kind];
+  if (!label) return;
+  ballAnnounce.textContent = label;
+  ballAnnounce.className = `ball-announce ${kind}`;
+  void ballAnnounce.offsetWidth; // restart the flight animation on re-add
+  ballAnnounce.classList.add('show');
+  const sound: Record<Exclude<BallKind, 'normal'>, Parameters<typeof playSound>[0]> = {
+    ice: 'ice',
+    demon: 'fire',
+    mirror: 'mirror',
+    universal: 'bonus',
+  };
+  playSound(sound[kind as Exclude<BallKind, 'normal'>]);
+}
+
+/** Detect gameplay sound events by comparing consecutive HUD snapshots. */
+function updateSoundEvents(s: GameState): void {
+  const prev = prevSoundState;
+  const pointsTotal = s.points.left + s.points.right + s.sets.left + s.sets.right;
+  if (prev) {
+    const mySide = myPlayer()?.side;
+    const flipped = (a: number, b: number) => a !== 0 && b !== 0 && Math.sign(a) !== Math.sign(b);
+    // Serve: ball leaves the centre after a pause.
+    if (
+      prev.vx === 0 && s.ball.vx !== 0 && s.servePending &&
+      s.ball.x > COURT_WIDTH / 2 - 60 && s.ball.x < COURT_WIDTH / 2 + 60
+    ) {
+      playSound('serve');
+    }
+    // Paddle hit: horizontal direction reverses near a paddle column.
+    if (
+      flipped(prev.vx, s.ball.vx) &&
+      (s.ball.kind === 'normal' || s.ball.kind === 'universal') &&
+      (s.ball.x < 240 || s.ball.x > COURT_WIDTH - 240)
+    ) {
+      playSound('paddle');
+    }
+    // Wall bounce: vertical direction reverses near the top/bottom.
+    if (flipped(prev.vy, s.ball.vy) && (s.ball.y < 48 || s.ball.y > COURT_HEIGHT - 48)) {
+      playSound('wall');
+    }
+    // Zone consumed by the ball: it vanished while the ball is inside its cell
+    // and no point was scored in the same step.
+    if (prev.zoneRect && !s.zone && s.phase === 'playing' && pointsTotal === prev.pointsTotal) {
+      const r = prev.zoneRect;
+      const insideNow =
+        s.ball.x >= r.minX - 24 && s.ball.x <= r.maxX + 24 &&
+        s.ball.y >= r.minY - 24 && s.ball.y <= r.maxY + 24;
+      const insideBefore =
+        prev.x >= r.minX - 24 && prev.x <= r.maxX + 24 &&
+        prev.y >= r.minY - 24 && prev.y <= r.maxY + 24;
+      if (insideNow && !insideBefore) playSound(r.kind === 'boost' ? 'zoneBoost' : 'zoneSlow');
+    }
+    // Set / match results.
+    if (prev.phase !== 'setOver' && s.phase === 'setOver') {
+      playSound(s.setWinner === mySide ? 'setWin' : 'setLose');
+    }
+    if (prev.phase !== 'matchOver' && s.phase === 'matchOver') {
+      playSound(s.winner === mySide ? 'matchWin' : 'matchLose');
+    }
+  }
+  let zoneRect: PrevSoundState['zoneRect'] = null;
+  if (s.zone) {
+    const bounds = zoneBounds(s);
+    const cellW = (bounds.right - bounds.left) / ZONE_COLS;
+    const cellH = COURT_HEIGHT / ZONE_ROWS;
+    const minX = bounds.left + s.zone.col * cellW;
+    const minY = s.zone.row * cellH;
+    zoneRect = { minX, minY, maxX: minX + cellW, maxY: minY + cellH, kind: s.zone.kind };
+  }
+  prevSoundState = {
+    vx: s.ball.vx,
+    vy: s.ball.vy,
+    x: s.ball.x,
+    y: s.ball.y,
+    phase: s.phase,
+    pointsTotal,
+    zoneRect,
+  };
 }
 
 function updateHud(): void {
@@ -362,7 +479,9 @@ function updateHud(): void {
     `Sets ${s.sets.left} - ${s.sets.right} | Points ${s.points.left} - ${s.points.right}` +
       (!singleMode && rttMs > 0 ? ` | Ping ${Math.round(rttMs)} ms` : ''),
   );
-  showScorePops(s.points);
+  showScorePops(s.points, s.phase);
+  showBallAnnounce(s.ball.kind);
+  updateSoundEvents(s);
 
   const me = myPlayer();
   const isHost = Boolean(me?.isHost);
@@ -795,6 +914,8 @@ let tickClockOffset: number | null = null;
 function resetSnapshots(): void {
   snapshots.length = 0;
   lastScorePopPoints = null;
+  lastBallKind = null;
+  prevSoundState = null;
   postFx?.resetTracking();
   resetPrediction();
   tickClockOffset = null;
@@ -1190,6 +1311,7 @@ function closeSettingsMenu(): void {
 
 settingsBtn.addEventListener('click', (event) => {
   event.stopPropagation();
+  playSound('click');
   const nowHidden = settingsMenu.classList.toggle('hidden');
   settingsBtn.setAttribute('aria-expanded', String(!nowHidden));
 });
@@ -1197,6 +1319,22 @@ settingsMenu.addEventListener('click', (event) => event.stopPropagation());
 document.addEventListener('click', closeSettingsMenu);
 document.addEventListener('keydown', (event) => {
   if (event.key === 'Escape') closeSettingsMenu();
+});
+
+function refreshSoundToggle(): void {
+  soundToggleBtn.textContent = `Sound: ${isSoundEnabled() ? 'On' : 'Off'}`;
+}
+soundToggleBtn.addEventListener('click', () => {
+  setSoundEnabled(!isSoundEnabled());
+  refreshSoundToggle();
+  if (isSoundEnabled()) playSound('click');
+});
+refreshSoundToggle();
+
+// Small click blip for buttons outside the settings menu (which stops
+// propagation); the gear and sound toggle play their own.
+document.addEventListener('click', (event) => {
+  if (event.target instanceof Element && event.target.closest('button')) playSound('click');
 });
 
 /** Leave the room/match and return to the main menu (gear menu option). */
