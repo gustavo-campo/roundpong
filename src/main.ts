@@ -982,9 +982,6 @@ function draw(now: number): void {
     const pulse = 0.75 + 0.25 * Math.sin(now / 150);
     ctx.fillStyle = trailColor(zoneColor, 0.3 * pulse);
     ctx.fillRect(zx, zy, cellW, cellH);
-    ctx.strokeStyle = trailColor(zoneColor, 0.95 * pulse);
-    ctx.lineWidth = 3;
-    ctx.strokeRect(zx + 1.5, zy + 1.5, cellW - 3, cellH - 3);
   }
 
   // Paddles, each one in its player's colour and column. Paddles that do not

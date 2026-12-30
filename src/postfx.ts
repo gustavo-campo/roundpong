@@ -233,16 +233,18 @@ const FRAG = `
         vec2 tuvShadow = vec2(localS.x, -localS.y) / quad + 0.5;
         float shadow = 0.0;
         if (tuvShadow.x > 0.0 && tuvShadow.x < 1.0 && tuvShadow.y > 0.0 && tuvShadow.y < 1.0) {
-          shadow = texture2D(u_textTex, tuvShadow).a;
+          shadow = smoothstep(0.03, 0.40, texture2D(u_textTex, tuvShadow).a);
         }
         col = mix(col, vec3(0.0), shadow * tAlpha * 0.35);
-        float glow = texture2D(u_textTex, (tuv - 0.5) * 0.90 + 0.5).a;
-        col = mix(col, vec3(1.0), glow * tAlpha * 0.38);
+        // Tight white halo only: with mipmaps, the expanded glow silhouette
+        // used to bleed together into a rectangular plate behind the word.
+        float glow = smoothstep(0.03, 0.40, texture2D(u_textTex, (tuv - 0.5) * 0.96 + 0.5).a);
+        col = mix(col, vec3(1.0), glow * tAlpha * 0.30);
         vec4 tx = texture2D(u_textTex, tuv);
         float fill = step(0.35, dot(tx.rgb, vec3(0.3333333)));
         vec3 fillCol = mix(noiseBandColor(p), vec3(1.0), 0.28);
         vec3 textCol = mix(vec3(0.03, 0.02, 0.08), fillCol, fill);
-        col = mix(col, textCol, tx.a * tAlpha);
+        col = mix(col, textCol, smoothstep(0.03, 0.40, tx.a) * tAlpha);
       }
     }
 
@@ -365,9 +367,10 @@ export function createPostFx(output: HTMLCanvasElement, source: HTMLCanvasElemen
     gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, false);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
-    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR);
+    // No mipmaps for the text texture: at small bounce-in scales they bleed
+    // glyph alpha into a rectangular halo/plate around the word.
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
-    gl.generateMipmap(gl.TEXTURE_2D);
     gl.activeTexture(gl.TEXTURE0);
   };
   if (textTex) {
