@@ -107,6 +107,132 @@ button:disabled {
   flex: 1;
 }
 
+/* Main menu: centered column, big title, compact username box, mode buttons. */
+#menu {
+  align-items: center;
+  text-align: center;
+}
+
+#menu h1 {
+  font-size: clamp(2.1rem, 7vw, 3.4rem);
+  text-shadow: 0 4px 0 rgba(2, 6, 17, 0.9), 0 0 24px rgba(59, 130, 246, 0.35);
+}
+
+#menu #name {
+  width: min(340px, 92%);
+  text-align: center;
+  font-size: 1rem;
+}
+
+#menu .row {
+  justify-content: center;
+}
+
+#single-section,
+#multi-section {
+  width: min(560px, 100%);
+  align-items: center;
+}
+
+#single-section .row,
+#multi-section .row {
+  width: 100%;
+  justify-content: center;
+}
+
+#room-list {
+  width: 100%;
+  text-align: left;
+}
+
+/* 8-bit on-screen keyboard for the username (clickable, lights up with the
+   physical keyboard). */
+.arcade-keyboard {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  width: min(560px, 100%);
+  padding: 10px;
+  border: 1px solid #1e293b;
+  border-radius: 12px;
+  background: rgba(5, 9, 20, 0.55);
+}
+
+.keyboard-row {
+  display: flex;
+  justify-content: center;
+  gap: 6px;
+}
+
+.key {
+  min-width: 36px;
+  height: 42px;
+  padding: 0 8px;
+  border: 2px solid #2b4a73;
+  border-bottom-width: 5px;
+  border-radius: 6px;
+  background: #16233d;
+  color: #dbeafe;
+  font-size: 0.62rem;
+  line-height: 1;
+}
+
+.key:hover {
+  background: #1d2f4d;
+}
+
+.key.lit {
+  background: #facc15;
+  border-color: #fef08a;
+  color: #111827;
+  transform: translateY(2px);
+  border-bottom-width: 3px;
+}
+
+.key-wide {
+  flex: 0 1 110px;
+}
+
+/* Bots stepper: box sized for two digits, flanked by - / + buttons. */
+.bots-row {
+  align-items: center;
+}
+
+.bots-step {
+  flex: none;
+  width: 38px;
+  height: 38px;
+  padding: 0;
+  font-size: 0.8rem;
+  line-height: 1;
+}
+
+#single-bots {
+  flex: none;
+  width: calc(2ch + 24px);
+  padding-inline: 6px;
+  text-align: center;
+  font-variant-numeric: tabular-nums;
+  -moz-appearance: textfield;
+  appearance: textfield;
+}
+
+#single-bots::-webkit-outer-spin-button,
+#single-bots::-webkit-inner-spin-button {
+  -webkit-appearance: none;
+  margin: 0;
+}
+
+@media (max-width: 640px) {
+  .key {
+    flex: 1 1 0;
+    min-width: 0;
+    height: 38px;
+    padding: 0 4px;
+    font-size: 0.52rem;
+  }
+}
+
 .lobby-header {
   display: flex;
   justify-content: space-between;
@@ -410,12 +536,19 @@ body:has(#game:not(.hidden)) {
   width: 40px;
   height: 40px;
   padding: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
   border-radius: 999px;
   background: rgba(17, 28, 46, 0.88);
   border: 1px solid #334155;
   color: #e2e8f0;
+  /* System font for the gear glyph only: the display font's fallback box
+     was offsetting the ink inside the circle. */
+  font-family: system-ui, 'Segoe UI Symbol', sans-serif;
   font-size: 20px;
   line-height: 1;
+  text-align: center;
 }
 
 .settings-btn:hover {

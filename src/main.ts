@@ -54,12 +54,15 @@ const lobbyEl = el<HTMLElement>('lobby');
 const gameEl = el<HTMLElement>('game');
 
 const nameInput = el<HTMLInputElement>('name');
+const arcadeKeyboard = el<HTMLElement>('arcade-keyboard');
 const codeInput = el<HTMLInputElement>('code');
 const singleBtn = el<HTMLButtonElement>('single');
 const multiBtn = el<HTMLButtonElement>('multi');
 const singleSection = el<HTMLElement>('single-section');
 const multiSection = el<HTMLElement>('multi-section');
 const singleBotsInput = el<HTMLInputElement>('single-bots');
+const botsMinusBtn = el<HTMLButtonElement>('bots-minus');
+const botsPlusBtn = el<HTMLButtonElement>('bots-plus');
 const singlePlayBtn = el<HTMLButtonElement>('single-play');
 const createBtn = el<HTMLButtonElement>('create');
 const joinBtn = el<HTMLButtonElement>('join');
@@ -366,13 +369,6 @@ function updateHud(): void {
   // The host can end the match at any time, or go back to the lobby after it.
   againBtn.classList.toggle('hidden', !isHost);
   setText(againBtn, s.phase === 'matchOver' ? 'Back to lobby' : 'End match');
-  const myPaddle = s.paddles.find((p) => p.playerId === playerId);
-  const frozen = myPaddle ? myPaddle.frozenCrossings : 0;
-  const inverted = myPaddle ? myPaddle.invertedCrossings : 0;
-  const effectNote =
-    (frozen > 0 ? ` Your paddle is frozen for ${frozen} more centre-line crossings.` : '') +
-    (inverted > 0 ? ` Your controls are reversed for ${inverted} more centre-line crossings.` : '');
-
   if (s.phase === 'matchOver') {
     const winners = s.winner === 'left' ? left : right;
     setText(
@@ -383,23 +379,10 @@ function updateHud(): void {
   } else if (s.phase === 'setOver') {
     const winners = s.setWinner === 'left' ? left : right;
     setText(gameStatus, `${winners.join(', ') || s.setWinner} wins the set. Next set starts soon...`);
-  } else if (me) {
-    let status: string;
-    if (s.ball.kind === 'demon') {
-      status = `Demon ball! Do not return the red ball. Let it bounce off the back wall. Use Up and Down arrows (or W/S) to move freely. You are on the ${me.side} side.`;
-    } else if (s.ball.kind === 'ice') {
-      status = `Ice ball! Do not return the light blue ball. If your paddle touches it, your paddle freezes for 3 centre-line crossings. Use Up and Down arrows (or W/S) to move freely. You are on the ${me.side} side.`;
-    } else if (s.ball.kind === 'mirror') {
-      status = `Mirror ball! Do not return the purple ball. If your paddle touches it, your controls are reversed for a turn (3 centre-line crossings) or until a point is lost. Use Up and Down arrows (or W/S) to move freely. You are on the ${me.side} side.`;
-    } else if (s.ball.kind === 'universal') {
-      status = `Universal ball! Any paddle can return the gold ball. Use Up and Down arrows (or W/S) to move freely. You are on the ${me.side} side.`;
-    } else {
-      status =
-        s.responder === playerId
-          ? `You must return the ball! Its colour matches your paddle. Use Up and Down arrows (or W/S) to move freely. You are on the ${me.side} side.`
-          : `Each time the ball crosses the centre line it changes colour and picks a random paddle that must return it. Use Up and Down arrows (or W/S) to move freely. You are on the ${me.side} side.`;
-    }
-    setText(gameStatus, status + effectNote);
+  } else {
+    // Explanatory playing subtitles are disabled (ball/responder/effect help
+    // text). Set and match results above still show in the floating pill.
+    setText(gameStatus, '');
   }
 }
 
@@ -971,7 +954,7 @@ function draw(now: number): void {
 
   // Active speed zone: a shaded cell of the invisible ZONE_COLS x ZONE_ROWS
   // grid. The grid covers only the centre of the court, between the paddle
-  // columns. Blue speeds the ball up by 20%, green slows it down by 20%.
+  // columns. Blue speeds the ball up by 40%, green slows it down by 40%.
   if (s.zone) {
     const { left, right } = zoneBounds(s);
     const cellW = (right - left) / ZONE_COLS;
@@ -1266,6 +1249,101 @@ multiBtn.addEventListener('click', () => {
   multiSection.classList.toggle('hidden', false);
   menuError.textContent = '';
 });
+
+// 8-bit on-screen keyboard for the username: clickable keys that insert at
+// the caret, and keys light up when the matching physical key is pressed.
+const keyButtons = new Map<string, HTMLButtonElement>();
+
+function insertIntoName(text: string): void {
+  const start = nameInput.selectionStart ?? nameInput.value.length;
+  const end = nameInput.selectionEnd ?? start;
+  const next = (nameInput.value.slice(0, start) + text + nameInput.value.slice(end)).slice(0, 20);
+  nameInput.value = next;
+  const caret = Math.min(start + text.length, next.length);
+  nameInput.focus();
+  nameInput.setSelectionRange(caret, caret);
+  menuError.textContent = '';
+}
+
+function deleteFromName(): void {
+  const start = nameInput.selectionStart ?? nameInput.value.length;
+  const end = nameInput.selectionEnd ?? start;
+  const from = start === end ? Math.max(0, start - 1) : start;
+  nameInput.value = nameInput.value.slice(0, from) + nameInput.value.slice(end);
+  nameInput.focus();
+  nameInput.setSelectionRange(from, from);
+  menuError.textContent = '';
+}
+
+function makeArcadeKey(label: string, dataKey: string, wide = false): HTMLButtonElement {
+  const btn = document.createElement('button');
+  btn.type = 'button';
+  btn.className = wide ? 'key key-wide' : 'key';
+  btn.textContent = label;
+  btn.dataset.key = dataKey;
+  btn.setAttribute('aria-label', dataKey === 'Space' ? 'Space' : dataKey === 'Backspace' ? 'Backspace' : label);
+  btn.addEventListener('pointerdown', () => btn.classList.add('lit'));
+  for (const ev of ['pointerup', 'pointerleave', 'pointercancel'] as const) {
+    btn.addEventListener(ev, () => btn.classList.remove('lit'));
+  }
+  btn.addEventListener('click', () => {
+    if (dataKey === 'Backspace') deleteFromName();
+    else insertIntoName(dataKey === 'Space' ? ' ' : label);
+    btn.classList.add('lit');
+    setTimeout(() => btn.classList.remove('lit'), 150);
+  });
+  keyButtons.set(dataKey, btn);
+  return btn;
+}
+
+{
+  const rows: Array<Array<[string, string, boolean]>> = [
+    [...'1234567890'].map((c) => [c, c, false] as [string, string, boolean]),
+    [...'QWERTYUIOP'].map((c) => [c, c, false] as [string, string, boolean]),
+    [...'ASDFGHJKL'].map((c) => [c, c, false] as [string, string, boolean]),
+    [...'ZXCVBNM'].map((c) => [c, c, false] as [string, string, boolean]),
+  ];
+  for (const row of rows) {
+    const rowEl = document.createElement('div');
+    rowEl.className = 'keyboard-row';
+    for (const [label, dataKey, wide] of row) rowEl.appendChild(makeArcadeKey(label, dataKey, wide));
+    arcadeKeyboard.appendChild(rowEl);
+  }
+  const bottomRow = document.createElement('div');
+  bottomRow.className = 'keyboard-row';
+  bottomRow.appendChild(makeArcadeKey('DEL', 'Backspace', true));
+  bottomRow.appendChild(makeArcadeKey('SPACE', 'Space', true));
+  arcadeKeyboard.appendChild(bottomRow);
+}
+
+function physicalKeyId(key: string): string | null {
+  if (key === ' ') return 'Space';
+  if (key === 'Backspace') return 'Backspace';
+  return key.length === 1 ? key.toUpperCase() : null;
+}
+
+window.addEventListener('keydown', (event) => {
+  if (screen !== 'menu') return;
+  const id = physicalKeyId(event.key);
+  if (id) keyButtons.get(id)?.classList.add('lit');
+});
+window.addEventListener('keyup', (event) => {
+  if (screen !== 'menu') return;
+  const id = physicalKeyId(event.key);
+  if (id) keyButtons.get(id)?.classList.remove('lit');
+});
+window.addEventListener('blur', () => {
+  for (const btn of keyButtons.values()) btn.classList.remove('lit');
+});
+
+// Bots stepper (- / +) for the single-player count, clamped to the server max.
+function setSingleBots(value: number): void {
+  const n = Number.isFinite(value) ? Math.trunc(value) : 0;
+  singleBotsInput.value = String(Math.min(MAX_BOTS, Math.max(0, n)));
+}
+botsMinusBtn.addEventListener('click', () => setSingleBots(Number(singleBotsInput.value) - 1));
+botsPlusBtn.addEventListener('click', () => setSingleBots(Number(singleBotsInput.value) + 1));
+singleBotsInput.addEventListener('change', () => setSingleBots(Number(singleBotsInput.value)));
 
 singlePlayBtn.addEventListener('click', () => {
   const name = nameInput.value.trim();

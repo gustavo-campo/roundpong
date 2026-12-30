@@ -15,8 +15,15 @@ export interface SpeedZone {
   /** Grid row, 0 at the top edge. */
   row: number;
   kind: ZoneKind;
-  /** Ticks left before the zone fades without touching the ball. */
+  /** Ticks left before the zone fades without touching the ball (safety cap). */
   ticksLeft: number;
+  /**
+   * World direction (+1 right, -1 left) the zone's arrows flow, fixed when the
+   * zone appears: with the incoming ball's travel for boost, against it for slow.
+   */
+  arrowDir?: 1 | -1;
+  /** Centre-line crossings left before this appearance ends (2 turns by default). */
+  crossingsLeft?: number;
 }
 
 export const COURT_WIDTH = 1200;
@@ -65,16 +72,21 @@ export const SPECIAL_MAX_CROSSINGS = 6;
 /** Speed zone grid: the court is split into ZONE_COLS x ZONE_ROWS invisible cells. */
 export const ZONE_COLS = 4;
 export const ZONE_ROWS = 4;
-/** Speed change when the ball enters an active blue zone: it gains 20% speed. */
-export const ZONE_BOOST_MULT = 1.2;
-/** Speed change when the ball enters an active green zone: it loses 20% speed. */
-export const ZONE_SLOW_MULT = 0.8;
+/** Speed change when the ball enters an active blue zone: it gains 40% speed. */
+export const ZONE_BOOST_MULT = 1.4;
+/** Speed change when the ball enters an active green zone: it loses 40% speed. */
+export const ZONE_SLOW_MULT = 0.6;
 /** Ticks between one zone and the next: random interval between these values. */
 export const ZONE_MIN_WAIT_TICKS = 120;
 export const ZONE_MAX_WAIT_TICKS = 420;
-/** Ticks an active zone stays shaded before it fades: random interval between these values. */
-export const ZONE_MIN_LIFE_TICKS = 180;
-export const ZONE_MAX_LIFE_TICKS = 360;
+/** Centre-line crossings (turns) each zone appearance lasts before it fades. */
+export const ZONE_CROSSINGS = 2;
+/**
+ * Safety cap in ticks for an active zone. Two crossings normally end an
+ * appearance long before this; the range is deliberately generous.
+ */
+export const ZONE_MIN_LIFE_TICKS = 600;
+export const ZONE_MAX_LIFE_TICKS = 720;
 /** Colour of the blue speed zone (ball speeds up) and the green speed zone (ball slows down). */
 export const ZONE_BOOST_COLOR = '#3b82f6';
 export const ZONE_SLOW_COLOR = '#22c55e';
@@ -300,11 +312,17 @@ function activateZone(state: GameState): void {
   const kind: ZoneKind = pickIndex(seed + 811, 2) === 0 ? 'boost' : 'slow';
   const life =
     ZONE_MIN_LIFE_TICKS + pickIndex(seed + 919, ZONE_MAX_LIFE_TICKS - ZONE_MIN_LIFE_TICKS + 1);
+  // Fix the arrow direction now, from the incoming ball's travel, for the whole
+  // appearance: boost flows with it, slow flows against it.
+  const incomingDir: 1 | -1 = state.ball.vx > 0 ? 1 : state.ball.vx < 0 ? -1 : state.serveDir;
+  const arrowDir: 1 | -1 = kind === 'boost' ? incomingDir : incomingDir === 1 ? -1 : 1;
   state.zone = {
     col: cell % ZONE_COLS,
     row: Math.floor(cell / ZONE_COLS),
     kind,
     ticksLeft: life,
+    arrowDir,
+    crossingsLeft: ZONE_CROSSINGS,
   };
   state.zoneIn = 0;
 }
@@ -561,7 +579,7 @@ export function step(state: GameState, inputs: Inputs): void {
   }
 
   // Speed zone: the first time the ball centre enters the shaded cell, the
-  // ball gains or loses 20% speed and the zone fades.
+  // ball gains or loses 40% speed and the zone fades.
   if (state.zone && zoneContains(state, state.zone, ball.x, ball.y)) {
     triggerZone(state);
     speed = Math.hypot(ball.vx, ball.vy);
@@ -571,9 +589,17 @@ export function step(state: GameState, inputs: Inputs): void {
   // becomes universal. Every few crossings a special ball (demon, ice or
   // mirror) appears instead. When a special ball comes back across the line,
   // the ball type is decided again. Every crossing also lowers the freeze and
-  // the reversed controls on every paddle by one step.
+  // the reversed controls on every paddle by one step, and counts down the
+  // active speed zone: each appearance lasts ZONE_CROSSINGS crossings.
   const midX = COURT_WIDTH / 2;
   if ((prevX < midX && ball.x >= midX) || (prevX > midX && ball.x <= midX)) {
+    if (state.zone && state.zone.crossingsLeft !== undefined) {
+      state.zone.crossingsLeft--;
+      if (state.zone.crossingsLeft <= 0) {
+        state.zone = null;
+        state.zoneIn = rollZoneWait(state);
+      }
+    }
     const receiving: Side = ball.vx > 0 ? 'right' : 'left';
     const special = ball.kind === 'demon' || ball.kind === 'ice' || ball.kind === 'mirror';
     for (const paddle of state.paddles) {

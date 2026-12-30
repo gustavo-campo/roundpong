@@ -15,14 +15,17 @@
         <p class="hint">2D multiplayer Pong. Teams are split automatically.</p>
         <label for="name">Username</label>
         <input id="name" type="text" maxlength="20" placeholder="Your name" autocomplete="off" />
+        <div id="arcade-keyboard" class="arcade-keyboard" aria-label="On-screen keyboard"></div>
         <div class="row">
           <button id="single" type="button">Single Player</button>
           <button id="multi" type="button">Multi Player</button>
         </div>
         <div id="single-section" class="hidden">
-          <div class="row">
+          <div class="row bots-row">
             <label for="single-bots">AI players</label>
-            <input id="single-bots" type="number" min="0" max="8" step="1" value="3" />
+            <button id="bots-minus" class="bots-step" type="button" aria-label="Fewer AI players">−</button>
+            <input id="single-bots" type="number" min="0" max="8" step="1" value="3" inputmode="numeric" />
+            <button id="bots-plus" class="bots-step" type="button" aria-label="More AI players">+</button>
           </div>
           <div class="row">
             <button id="single-play" type="button">Play</button>

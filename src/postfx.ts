@@ -14,8 +14,9 @@ import {
  * dot-grid background (30%, background pixels only), chromatic aberration,
  * barrel distortion, CRT scanlines + vignette, stepped pixelate on a lost
  * point (back by the serve), "Start!" noise-band text at match start, and
- * little-arrow fill in speed zones (boost: with the ball's travel; slow:
- * against it). Ball trail stays in the Canvas 2D renderer. If WebGL is
+ * FAST ZONE / SLOW ZONE words stretched over speed zones (brightness flows in the
+ * direction fixed at zone spawn). Ball trail stays in the Canvas 2D renderer.
+ * If WebGL is
  * unavailable, creation returns null and the plain Canvas 2D court is shown.
  */
 
@@ -41,6 +42,8 @@ const FRAG = `
   precision highp float;
   uniform sampler2D u_tex;
   uniform sampler2D u_textTex;
+  uniform sampler2D u_fastTex;
+  uniform sampler2D u_slowTex;
   uniform vec2 u_res;
   uniform float u_time;
   uniform float u_intensity;
@@ -156,6 +159,10 @@ const FRAG = `
     return s * mix(1.0, 0.82, smoothstep(1.15, 1.45, lt));
   }
 
+  vec4 zoneWord(vec2 uv) {
+    return mix(texture2D(u_slowTex, uv), texture2D(u_fastTex, uv), u_zoneBoost);
+  }
+
   void main() {
     vec2 uv0 = gl_FragCoord.xy / u_res;
     float t = u_time;
@@ -192,8 +199,10 @@ const FRAG = `
       col = mix(col, dotCol, d * tw * bgMask * 0.30);
     }
 
-    // Speed-zone arrows: boost (sky blue) marches WITH ball travel, slow (green)
-    // AGAINST it. Arrow layer alpha 0.80 (20% transparency).
+    // Speed-zone word: FAST ZONE (boost, sky blue) or SLOW ZONE (slow, green),
+    // two lines stretched to fill the whole zone cell, with a glow derived from
+    // offset silhouette samples. A brightness wave flows along the direction
+    // fixed at zone spawn (u_arrowSign). Word layer alpha 0.80, glow 0.35.
     if (u_zoneRect.z > 0.0) {
       vec2 zmin = u_zoneRect.xy;
       vec2 zsize = u_zoneRect.zw;
@@ -201,22 +210,24 @@ const FRAG = `
       if (rel.x >= 0.0 && rel.x <= zsize.x && rel.y >= 0.0 && rel.y <= zsize.y) {
         float boost = u_zoneBoost;
         vec2 cellUV = rel / zsize;
-        if (u_arrowSign < 0.0) cellUV.x = 1.0 - cellUV.x;
-        vec2 gridBase = cellUV * vec2(6.0, 5.0);
+        vec2 flowUV = u_arrowSign < 0.0 ? vec2(1.0 - cellUV.x, cellUV.y) : cellUV;
         float marchSpeed = boost > 0.5 ? 3.0 : 1.5;
-        vec2 gridUV = gridBase - vec2(t * marchSpeed, 0.0);
-        vec2 f = fract(gridUV) - 0.5;
-        float chevron = min(
-          segDist(f, vec2(0.28, 0.0), vec2(-0.25, -0.32)),
-          segDist(f, vec2(0.28, 0.0), vec2(-0.25, 0.32)));
-        float shaft = segDist(f, vec2(-0.38, 0.0), vec2(0.28, 0.0));
-        float arrow = max(
-          1.0 - smoothstep(0.055, 0.105, chevron),
-          1.0 - smoothstep(0.035, 0.075, shaft));
-        float flow = 0.55 + 0.45 * sin((gridBase.x - t * marchSpeed) * 1.4);
+        float flow = 0.55 + 0.45 * sin((flowUV.x * 6.0 - t * marchSpeed) * 1.4);
+        vec2 wordUV = vec2(cellUV.x, 1.0 - cellUV.y); // court y is top-origin; texture was flipY-uploaded
         vec3 zoneColor = boost > 0.5 ? vec3(0.23, 0.51, 0.96) : vec3(0.13, 0.77, 0.37);
-        vec3 arrowColor = mix(zoneColor, vec3(1.0), 0.45) * (0.75 + 0.45 * flow);
-        col = mix(col, arrowColor, arrow * 0.80);
+        float glowA = 0.0;
+        for (int i = 0; i < 8; i++) {
+          float a = float(i) * 0.7853981;
+          vec2 off = vec2(cos(a) * 0.018, sin(a) * 0.032);
+          glowA = max(glowA, zoneWord(wordUV + off).a);
+        }
+        glowA = smoothstep(0.03, 0.40, glowA);
+        vec3 glowColor = mix(zoneColor, vec3(1.0), 0.65) * (0.85 + 0.30 * flow);
+        col = mix(col, glowColor, glowA * 0.35);
+        vec4 tx = zoneWord(wordUV);
+        vec3 wordColor = mix(zoneColor, vec3(1.0), 0.45) * (0.75 + 0.45 * flow);
+        // No outline: the whole glyph silhouette takes the word colour.
+        col = mix(col, wordColor, smoothstep(0.03, 0.40, tx.a) * 0.80);
       }
     }
 
@@ -326,7 +337,7 @@ export function createPostFx(output: HTMLCanvasElement, source: HTMLCanvasElemen
 
   const uniforms: Record<string, WebGLUniformLocation | null> = {};
   for (const name of [
-    'u_tex', 'u_textTex', 'u_res', 'u_time', 'u_intensity', 'u_pixelAmt',
+    'u_tex', 'u_textTex', 'u_fastTex', 'u_slowTex', 'u_res', 'u_time', 'u_intensity', 'u_pixelAmt',
     'u_startElapsed', 'u_zoneRect', 'u_zoneBoost', 'u_arrowSign', 'u_mouse',
   ]) {
     uniforms[name] = gl.getUniformLocation(program, name);
@@ -382,6 +393,61 @@ export function createPostFx(output: HTMLCanvasElement, source: HTMLCanvasElemen
     }
   }
   gl.uniform1i(uniforms.u_textTex, 1);
+
+  // Zone word textures (units 2/3): FAST ZONE and SLOW ZONE in two lines, each
+  // line stretched to fill its band of the canvas (the shader then stretches
+  // the texture over the whole zone cell), white fill only, no black outline.
+  const drawWordTexture = (tex: WebGLTexture, unit: number, lines: string[]): void => {
+    const c = document.createElement('canvas');
+    c.width = 1024;
+    c.height = 512;
+    const x = c.getContext('2d');
+    if (!x) return;
+    const fontSize = 220;
+    x.font = `${fontSize}px "Press Start 2P", monospace`;
+    x.textAlign = 'left';
+    x.textBaseline = 'alphabetic';
+    x.fillStyle = '#fff';
+    lines.forEach((line, i) => {
+      const top = 11 + i * 256;
+      const bandH = 234;
+      const m = x.measureText(line);
+      const left = m.actualBoundingBoxLeft ?? 0;
+      const right = m.actualBoundingBoxRight ?? m.width;
+      const ascent = m.actualBoundingBoxAscent ?? fontSize * 0.75;
+      const descent = m.actualBoundingBoxDescent ?? fontSize * 0.25;
+      const sx = 1000 / Math.max(1, left + right);
+      const sy = bandH / Math.max(1, ascent + descent);
+      x.setTransform(sx, 0, 0, sy, 12 + left * sx, top + ascent * sy);
+      x.fillText(line, 0, 0);
+    });
+    gl.activeTexture(unit);
+    gl.bindTexture(gl.TEXTURE_2D, tex);
+    gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, true);
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, c);
+    gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, false);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+    gl.activeTexture(gl.TEXTURE0);
+  };
+  const fastTex = gl.createTexture();
+  const slowTex = gl.createTexture();
+  if (fastTex && slowTex) {
+    drawWordTexture(fastTex, gl.TEXTURE2, ['FAST', 'ZONE']);
+    drawWordTexture(slowTex, gl.TEXTURE3, ['SLOW', 'ZONE']);
+    if (document.fonts) {
+      void document.fonts.load('220px "Press Start 2P"')
+        .then(() => {
+          drawWordTexture(fastTex, gl.TEXTURE2, ['FAST', 'ZONE']);
+          drawWordTexture(slowTex, gl.TEXTURE3, ['SLOW', 'ZONE']);
+        })
+        .catch(() => undefined);
+    }
+  }
+  gl.uniform1i(uniforms.u_fastTex, 2);
+  gl.uniform1i(uniforms.u_slowTex, 3);
   gl.uniform1f(uniforms.u_intensity, FX_INTENSITY);
 
   // Pointer position over the court (bottom-origin), for the noise-band warp.
@@ -439,7 +505,9 @@ export function createPostFx(output: HTMLCanvasElement, source: HTMLCanvasElemen
         const cellH = COURT_HEIGHT / ZONE_ROWS;
         const boost = state.zone.kind === 'boost';
         const bdir = state.ball.vx > 0 ? 1 : state.ball.vx < 0 ? -1 : state.serveDir;
-        const arrowSign = boost ? bdir : -bdir;
+        // Fixed at zone spawn in the shared simulation; the fallback only covers
+        // zones without a captured direction.
+        const arrowSign = state.zone.arrowDir ?? (boost ? bdir : -bdir);
         gl.uniform4f(
           uniforms.u_zoneRect,
           bounds.left + state.zone.col * cellW,
