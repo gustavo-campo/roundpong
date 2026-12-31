@@ -4,6 +4,7 @@ import {
   BALL_RADIUS,
   COURT_HEIGHT,
   COURT_WIDTH,
+  MAX_ENERGY,
   PADDLE_SPEED,
   PADDLE_WIDTH,
   TICK_RATE,
@@ -15,7 +16,7 @@ import {
   clamp,
   DT,
   createGameState,
-  paddleHeightForSide,
+  paddleHeightForPaddle,
   paddleX,
   step,
   stepPaddle,
@@ -117,6 +118,8 @@ let intentionalQuit = false;
 let lastScorePopPoints: { left: number; right: number } | null = null;
 /** Last ball kind seen by the HUD, for flying transformation announcements. */
 let lastBallKind: BallKind | null = null;
+/** Signature of the top-bar names/energy dots, so HUD rebuilds only on change. */
+let hudNamesSignature = '';
 
 /** Previous snapshot data used to detect sound events (hits, zones, phases). */
 interface PrevSoundState {
@@ -465,12 +468,50 @@ function updateSoundEvents(s: GameState): void {
   };
 }
 
+/** Render each player's name in the top bar with three energy dots beside it. */
+function renderHudNames(s: GameState | null): void {
+  if (!room) return;
+  const energyById = new Map<string, number>();
+  for (const paddle of s?.paddles ?? []) energyById.set(paddle.playerId, paddle.energy);
+  const signature = room.players
+    .map((p) => `${p.id}:${p.side}:${p.name}:${p.color}:${energyById.get(p.id) ?? MAX_ENERGY}`)
+    .join('|');
+  if (signature === hudNamesSignature) return;
+  hudNamesSignature = signature;
+
+  leftNamesEl.replaceChildren();
+  rightNamesEl.replaceChildren();
+  const counts: Record<Side, number> = { left: 0, right: 0 };
+  for (const player of room.players) {
+    const container = player.side === 'left' ? leftNamesEl : rightNamesEl;
+    if (counts[player.side] > 0) container.append(document.createTextNode(', '));
+    counts[player.side]++;
+
+    const entry = document.createElement('span');
+    entry.className = 'hud-player';
+    const name = document.createElement('span');
+    name.textContent = player.name;
+    const dots = document.createElement('span');
+    dots.className = 'energy-dots';
+    dots.setAttribute('aria-hidden', 'true');
+    const energy = energyById.get(player.id) ?? MAX_ENERGY;
+    for (let i = 0; i < MAX_ENERGY; i++) {
+      const dot = document.createElement('span');
+      dot.className = i < energy ? 'energy-dot on' : 'energy-dot';
+      dot.style.background = player.color;
+      dot.style.borderColor = player.color;
+      dots.append(dot);
+    }
+    entry.append(name, dots);
+    container.append(entry);
+  }
+}
+
 function updateHud(): void {
   if (!room) return;
   const left = room.players.filter((p) => p.side === 'left').map((p) => p.name);
   const right = room.players.filter((p) => p.side === 'right').map((p) => p.name);
-  setText(leftNamesEl, left.join(', '));
-  setText(rightNamesEl, right.join(', '));
+  renderHudNames(state);
 
   if (!state) return;
   const s = state;
@@ -560,7 +601,7 @@ function reconcilePrediction(server: GameState): void {
     return;
   }
   const fix = error * PREDICT_CORRECTION;
-  const half = paddleHeightForSide(server, sp.side) / 2;
+  const half = paddleHeightForPaddle(server, sp) / 2;
   predicted.y = clamp(predicted.y + fix, half, COURT_HEIGHT - half);
   // Shift the past too, so the same error is not corrected twice.
   for (const entry of predictHistory) entry.y += fix;
@@ -915,6 +956,7 @@ function resetSnapshots(): void {
   snapshots.length = 0;
   lastScorePopPoints = null;
   lastBallKind = null;
+  hudNamesSignature = '';
   prevSoundState = null;
   postFx?.resetTracking();
   resetPrediction();
@@ -1095,13 +1137,18 @@ function draw(now: number): void {
   if (snap) paddleTrails.clear();
   for (let i = 0; i < s.paddles.length; i++) {
     const paddle = s.paddles[i];
+    // An eliminated paddle is no longer drawn on the court.
+    if (paddle.energy <= 0) {
+      paddleTrails.delete(paddle.playerId);
+      continue;
+    }
     const before = prev.paddles[i];
     let y = before ? before.y + (paddle.y - before.y) * t : paddle.y;
     // Own paddle: drawn from the local prediction, so it reacts at once.
     if (predicted && !singleMode && paddle.playerId === playerId && s.phase === 'playing') {
       y = predicted.y;
     }
-    const height = paddleHeightForSide(s, paddle.side);
+    const height = paddleHeightForPaddle(s, paddle);
     const x = paddleX(paddle.side, paddle.column);
     const active = s.responder === paddle.playerId;
     const color = playerColors.get(paddle.playerId) ?? paddle.color;

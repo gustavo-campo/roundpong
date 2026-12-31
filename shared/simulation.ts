@@ -43,6 +43,8 @@ export const PADDLE_SERVE_SPEED_MULT = 1.3;
 export const PADDLE_SERVE_ACCEL_MULT = 1.6;
 export const PADDLE_MIN_HEIGHT = 60;
 export const PADDLE_MAX_HEIGHT = 130;
+/** Energy (lives) each paddle starts a match with. It is never restored between sets. */
+export const MAX_ENERGY = 3;
 
 export const BALL_RADIUS = 11;
 export const BALL_START_SPEED = 430;
@@ -109,6 +111,8 @@ export interface PaddleState {
   vy: number;
   /** Colour of the paddle. The ball takes this colour when the paddle must respond. */
   color: string;
+  /** Remaining energy, from MAX_ENERGY down to 0. A paddle at 0 is eliminated for the match. */
+  energy: number;
   /** Centre-line crossings left before a frozen paddle can move again. 0 means free. */
   frozenCrossings: number;
   /** Centre-line crossings left with reversed controls. 0 means normal controls. */
@@ -168,6 +172,19 @@ export function paddleHeightForSide(state: GameState, side: Side): number {
   return paddleHeightForCount(paddleCount(state, side));
 }
 
+/** Height of one paddle: its side's base height scaled linearly by its remaining energy. */
+export function paddleHeightForPaddle(state: GameState, paddle: PaddleState): number {
+  return paddleHeightForSide(state, paddle.side) * (clamp(paddle.energy, 0, MAX_ENERGY) / MAX_ENERGY);
+}
+
+/** True when the ball vertically overlaps a paddle of the given height. */
+function ballOverlapsPaddleY(ballY: number, paddle: PaddleState, paddleHeight: number): boolean {
+  return (
+    ballY + BALL_RADIUS >= paddle.y - paddleHeight / 2 &&
+    ballY - BALL_RADIUS <= paddle.y + paddleHeight / 2
+  );
+}
+
 export function buildPaddles(
   leftIds: string[],
   rightIds: string[],
@@ -187,6 +204,7 @@ export function buildPaddles(
         y: COURT_HEIGHT / 2,
         vy: 0,
         color: colors[playerId] ?? (side === 'left' ? '#38bdf8' : '#fb7185'),
+        energy: MAX_ENERGY,
         frozenCrossings: 0,
         invertedCrossings: 0,
       });
@@ -352,7 +370,7 @@ function triggerZone(state: GameState): void {
  * and any paddle on the side it enters can return it.
  */
 function chooseResponder(state: GameState, side: Side): void {
-  const candidates = state.paddles.filter((p) => p.side === side);
+  const candidates = state.paddles.filter((p) => p.side === side && p.energy > 0);
   if (candidates.length === 0) {
     state.responder = null;
     state.ball.kind = 'normal';
@@ -367,7 +385,7 @@ function chooseResponder(state: GameState, side: Side): void {
     state.sets.left * 197 +
     state.sets.right * 211;
   // The universal ball only makes sense when the receiving side has more than
-  // one paddle: in a 1v1 it would behave like a normal ball.
+  // one living paddle: with one it would behave like a normal ball.
   if (candidates.length > 1 && pickIndex(seed + 997, UNIVERSAL_ONE_IN) === 0) {
     state.responder = null;
     state.ball.kind = 'universal';
@@ -430,6 +448,22 @@ function resetPaddles(state: GameState): void {
   }
 }
 
+/** Remove one energy point, without going below zero. */
+function loseEnergy(paddle: PaddleState): void {
+  paddle.energy = clamp(paddle.energy - 1, 0, MAX_ENERGY);
+}
+
+/** True while at least one paddle on the side still has energy. */
+function sideHasAlivePaddle(state: GameState, side: Side): boolean {
+  return state.paddles.some((p) => p.side === side && p.energy > 0);
+}
+
+/** End the match because every paddle on one side has run out of energy. */
+function finishMatchByElimination(state: GameState, wipedSide: Side): void {
+  state.phase = 'matchOver';
+  state.winner = wipedSide === 'left' ? 'right' : 'left';
+}
+
 function scorePoint(state: GameState, side: Side): void {
   state.points[side]++;
   const loser: Side = side === 'left' ? 'right' : 'left';
@@ -482,7 +516,7 @@ function startNextSet(state: GameState): void {
  * by the client to predict its own paddle. Mutates the paddle.
  */
 export function stepPaddle(state: GameState, paddle: PaddleState, input: number): void {
-  const paddleHeight = paddleHeightForSide(state, paddle.side);
+  const paddleHeight = paddleHeightForPaddle(state, paddle);
   // A frozen paddle ignores input and brakes to a stop. A paddle with
   // reversed controls from the mirror ball moves opposite to its input.
   const frozen = paddle.frozenCrossings > 0;
@@ -618,12 +652,15 @@ export function step(state: GameState, inputs: Inputs): void {
   }
 
   // 7. Paddles. A demon ball must not be returned: the paddle that touches it
-  // gives the point to the other side. The ice and mirror balls also must not
-  // be returned: touching the ice ball freezes the paddle, touching the mirror
-  // ball reverses its controls, and the ball keeps flying. Otherwise only the
-  // chosen responder can hit the ball, and a universal ball can be hit by any
-  // paddle on its side.
+  // loses one energy point and gives the point to the other side. The ice and
+  // mirror balls also must not be returned: touching the ice ball freezes the
+  // paddle, touching the mirror ball reverses its controls, and the ball keeps
+  // flying. Otherwise only the chosen responder can hit the ball, and a
+  // universal ball can be hit by any paddle on its side; returning it restores
+  // one energy point to every living paddle on that side at a compatible height.
   for (const paddle of state.paddles) {
+    // A paddle with no energy is eliminated and cannot touch the ball.
+    if (paddle.energy <= 0) continue;
     const demon = ball.kind === 'demon';
     const ice = ball.kind === 'ice';
     const mirror = ball.kind === 'mirror';
@@ -632,17 +669,18 @@ export function step(state: GameState, inputs: Inputs): void {
     if (paddle.side === 'right' && ball.vx <= 0) continue;
 
     const px = paddleX(paddle.side, paddle.column);
-    const paddleHeight = paddleHeightForSide(state, paddle.side);
+    const paddleHeight = paddleHeightForPaddle(state, paddle);
 
     const overlapsX =
       ball.x + BALL_RADIUS >= px && ball.x - BALL_RADIUS <= px + PADDLE_WIDTH;
-    const overlapsY =
-      ball.y + BALL_RADIUS >= paddle.y - paddleHeight / 2 &&
-      ball.y - BALL_RADIUS <= paddle.y + paddleHeight / 2;
+    const overlapsY = ballOverlapsPaddleY(ball.y, paddle, paddleHeight);
     if (!overlapsX || !overlapsY) continue;
 
     if (demon) {
-      scorePoint(state, paddle.side === 'left' ? 'right' : 'left');
+      const wipedSide = paddle.side;
+      loseEnergy(paddle);
+      scorePoint(state, wipedSide === 'left' ? 'right' : 'left');
+      if (!sideHasAlivePaddle(state, wipedSide)) finishMatchByElimination(state, wipedSide);
       return;
     }
     if (ice) {
@@ -652,6 +690,18 @@ export function step(state: GameState, inputs: Inputs): void {
     if (mirror) {
       paddle.invertedCrossings = MIRROR_TURN_CROSSINGS;
       continue;
+    }
+
+    if (ball.kind === 'universal') {
+      // Every living paddle on this side at a compatible height shares the
+      // energy bonus, so the innermost column cannot monopolise it. With a
+      // single compatible paddle this is just the paddle returning the ball.
+      for (const candidate of state.paddles) {
+        if (candidate.side !== paddle.side || candidate.energy <= 0) continue;
+        const candidateHeight = paddleHeightForPaddle(state, candidate);
+        if (!ballOverlapsPaddleY(ball.y, candidate, candidateHeight)) continue;
+        candidate.energy = clamp(candidate.energy + 1, 0, MAX_ENERGY);
+      }
     }
 
     const offset = clamp((ball.y - paddle.y) / (paddleHeight / 2), -1, 1);
@@ -665,11 +715,18 @@ export function step(state: GameState, inputs: Inputs): void {
     break;
   }
 
-  // 8. Scoring: ball crosses the left or right edge.
-  if (ball.x + BALL_RADIUS < 0) {
-    scorePoint(state, 'right');
-  } else if (ball.x - BALL_RADIUS > COURT_WIDTH) {
-    scorePoint(state, 'left');
+  // 8. Scoring: ball crosses the left or right edge. A normal ball that gets
+  // past its responder costs that paddle one energy point; the responder must
+  // be read now, before scorePoint clears it.
+  if (ball.x + BALL_RADIUS < 0 || ball.x - BALL_RADIUS > COURT_WIDTH) {
+    const concedingSide: Side = ball.x + BALL_RADIUS < 0 ? 'left' : 'right';
+    const scoringSide: Side = concedingSide === 'left' ? 'right' : 'left';
+    if (ball.kind === 'normal' && state.responder !== null) {
+      const responder = state.paddles.find((p) => p.playerId === state.responder);
+      if (responder) loseEnergy(responder);
+    }
+    scorePoint(state, scoringSide);
+    if (!sideHasAlivePaddle(state, concedingSide)) finishMatchByElimination(state, concedingSide);
   }
 }
 
@@ -692,9 +749,9 @@ function hashText(text: string): number {
 export function botDirection(state: GameState, playerId: string): Direction {
   if (state.phase !== 'playing' || state.pauseTicks > 0) return 0;
   const paddle = state.paddles.find((p) => p.playerId === playerId);
-  if (!paddle) return 0;
+  if (!paddle || paddle.energy <= 0) return 0;
 
-  const paddleHeight = paddleHeightForSide(state, paddle.side);
+  const paddleHeight = paddleHeightForPaddle(state, paddle);
   let target = COURT_HEIGHT / 2;
 
   const ball = state.ball;

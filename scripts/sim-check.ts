@@ -21,6 +21,7 @@ import {
   SETS_TO_WIN,
   TICK_RATE,
   DT,
+  MAX_ENERGY,
   UNIVERSAL_COLOR,
   ZONE_BOOST_MULT,
   ZONE_COLS,
@@ -32,6 +33,7 @@ import {
   ZONE_SLOW_MULT,
   cloneState,
   createGameState,
+  paddleHeightForPaddle,
   paddleHeightForSide,
   paddleX,
   step,
@@ -202,6 +204,8 @@ import {
     assert.equal(s.ball.vx, 0, 'ball should stop after a point');
   };
   const scoreForLeft = (s: GameState) => {
+    // Isolate set scoring from energy elimination: refill before each point.
+    for (const p of s.paddles) p.energy = MAX_ENERGY;
     s.ball.x = COURT_WIDTH - BALL_RADIUS - 10;
     s.ball.y = COURT_HEIGHT / 2;
     s.ball.vx = 400;
@@ -229,6 +233,8 @@ import {
 
   // Right wins two sets.
   const scoreForRight = (s: GameState) => {
+    // Isolate set scoring from energy elimination: refill before each point.
+    for (const p of s.paddles) p.energy = MAX_ENERGY;
     s.ball.x = BALL_RADIUS + 10;
     s.ball.y = COURT_HEIGHT / 2;
     s.ball.vx = -400;
@@ -642,6 +648,255 @@ import {
   assert.deepEqual(copy.zone, source.zone);
   assert.notEqual(copy.zone, source.zone, 'snapshots keep their own copy of the zone');
   console.log('ok: speed zones');
+}
+
+// 12. Energy: three points per paddle, lost on a missed own ball or a demon
+// touch, restored by the universal ball, never reset between sets, and a side
+// with no living paddle loses the match.
+{
+  const byId = (s: GameState, id: string) => s.paddles.find((p) => p.playerId === id)!;
+
+  // Starts full, shrinks linearly, and snapshots keep their own energy.
+  {
+    const state = createGameState(['a', 'b'], ['c']);
+    for (const p of state.paddles) assert.equal(p.energy, MAX_ENERGY, 'paddles start with full energy');
+    const copy = cloneState(state);
+    assert.equal(byId(copy, 'a').energy, MAX_ENERGY);
+    assert.notEqual(byId(copy, 'a'), byId(state, 'a'), 'snapshots keep their own paddle state');
+
+    const base = paddleHeightForSide(state, 'left');
+    const a = byId(state, 'a');
+    a.energy = 2;
+    assert.ok(Math.abs(paddleHeightForPaddle(state, a) - (base * 2) / 3) < 0.01, 'two energy is two thirds height');
+    a.energy = 1;
+    assert.ok(Math.abs(paddleHeightForPaddle(state, a) - base / 3) < 0.01, 'one energy is one third height');
+
+    // A shrunk paddle can move closer to the edge with its centre.
+    a.y = COURT_HEIGHT / 2;
+    a.vy = 0;
+    state.pauseTicks = 10000;
+    for (let i = 0; i < 180; i++) step(state, { a: 1 });
+    assert.equal(a.y, COURT_HEIGHT - paddleHeightForPaddle(state, a) / 2, 'shrunk paddle reaches its own edge');
+  }
+
+  // Missing your own normal ball costs only the responder one energy.
+  {
+    const state = createGameState(['a', 'b'], ['c', 'd']);
+    const c = byId(state, 'c');
+    const d = byId(state, 'd');
+    c.y = 80;
+    d.y = COURT_HEIGHT / 2;
+    state.responder = 'c';
+    state.ball.kind = 'normal';
+    state.ball.color = c.color;
+    state.ball.x = paddleX('right', d.column) - BALL_RADIUS - 2;
+    state.ball.y = COURT_HEIGHT / 2;
+    state.ball.vx = 400;
+    state.ball.vy = 0;
+    state.pauseTicks = 0;
+    for (let i = 0; i < 40 && state.points.left === 0; i++) step(state, {});
+    assert.equal(state.points.left, 1, 'the missed ball scores for the left');
+    assert.equal(c.energy, 2, 'the responder loses one energy');
+    assert.equal(d.energy, 3, 'the aligned non-responder loses nothing');
+    assert.equal(byId(state, 'a').energy, 3);
+    assert.equal(byId(state, 'b').energy, 3);
+  }
+
+  // Missing a universal ball costs nobody energy.
+  {
+    const state = createGameState(['a'], ['b']);
+    state.responder = null;
+    state.ball.kind = 'universal';
+    state.ball.color = UNIVERSAL_COLOR;
+    state.ball.x = paddleX('right', 0) + PADDLE_WIDTH + BALL_RADIUS + 2;
+    state.ball.y = COURT_HEIGHT / 2;
+    state.ball.vx = 400;
+    state.ball.vy = 0;
+    state.pauseTicks = 0;
+    for (let i = 0; i < 20 && state.points.left === 0; i++) step(state, {});
+    assert.equal(state.points.left, 1, 'the missed universal ball scores');
+    for (const p of state.paddles) assert.equal(p.energy, 3, 'a universal miss costs no energy');
+  }
+
+  // Touching the demon ball costs that paddle one energy and the point.
+  {
+    const state = createGameState(['a'], ['b', 'c']);
+    const c = byId(state, 'c');
+    c.energy = 2;
+    state.responder = null;
+    state.ball.kind = 'demon';
+    state.ball.color = DEMON_COLOR;
+    state.ball.x = paddleX('right', c.column) - BALL_RADIUS - 1;
+    state.ball.y = c.y;
+    state.ball.vx = 400;
+    state.ball.vy = 0;
+    state.pauseTicks = 0;
+    step(state, {});
+    assert.equal(c.energy, 1, 'the demon touch loses one energy');
+    assert.equal(state.points.left, 1, 'the demon touch still gives the point away');
+    assert.equal(byId(state, 'b').energy, 3);
+    assert.equal(byId(state, 'a').energy, 3);
+    assert.equal(state.phase, 'playing', 'the match continues while the side has living paddles');
+  }
+
+  const hitUniversal = (s: GameState, hitterId: string) => {
+    const hitter = byId(s, hitterId);
+    s.responder = null;
+    s.ball.kind = 'universal';
+    s.ball.color = UNIVERSAL_COLOR;
+    s.ball.x = paddleX(hitter.side, hitter.column) - BALL_RADIUS - 1;
+    s.ball.y = hitter.y;
+    s.ball.vx = 400;
+    s.ball.vy = 0;
+    s.pauseTicks = 0;
+    step(s, {});
+    assert.ok(s.ball.vx < 0, 'the universal ball is returned');
+  };
+
+  // One compatible paddle: only it recovers, capped at full energy.
+  {
+    const state = createGameState(['a'], ['b', 'c']);
+    byId(state, 'b').energy = 2;
+    byId(state, 'c').y = 100;
+    hitUniversal(state, 'b');
+    assert.equal(byId(state, 'b').energy, 3, 'the returning paddle recovers one');
+    assert.equal(byId(state, 'c').energy, 3, 'the paddle away from the ball is unchanged');
+    hitUniversal(state, 'b');
+    assert.equal(byId(state, 'b').energy, 3, 'energy never exceeds the maximum');
+  }
+
+  // Two compatible paddles: both recover, even when the hitter is already full.
+  {
+    const state = createGameState(['a'], ['b', 'c']);
+    byId(state, 'b').energy = 2;
+    byId(state, 'c').energy = 1;
+    hitUniversal(state, 'b');
+    assert.equal(byId(state, 'b').energy, 3, 'the hitter recovers');
+    assert.equal(byId(state, 'c').energy, 2, 'the compatible teammate also recovers');
+  }
+  {
+    const state = createGameState(['a'], ['b', 'c']);
+    byId(state, 'c').energy = 1;
+    hitUniversal(state, 'b');
+    assert.equal(byId(state, 'b').energy, 3, 'a full hitter stays full');
+    assert.equal(byId(state, 'c').energy, 2, 'the compatible teammate still recovers');
+  }
+
+  // Eliminated paddles are never chosen and never touch the ball again.
+  {
+    const state = createGameState(['a'], ['b', 'c']);
+    byId(state, 'c').energy = 0;
+    state.responder = 'a';
+    state.ball.kind = 'normal';
+    state.ball.x = COURT_WIDTH / 2 - 1;
+    state.ball.y = 300;
+    state.ball.vx = 200;
+    state.ball.vy = 0;
+    step(state, {});
+    assert.equal(state.responder, 'b', 'only living paddles can be responder');
+    assert.equal(state.ball.kind, 'normal', 'one living paddle never gets a universal ball');
+  }
+  {
+    const state = createGameState(['a'], ['b']);
+    const b = byId(state, 'b');
+    b.energy = 0;
+    state.responder = 'b';
+    state.ball.kind = 'normal';
+    state.ball.x = paddleX('right', b.column) - BALL_RADIUS - 1;
+    state.ball.y = b.y;
+    state.ball.vx = 400;
+    state.ball.vy = 0;
+    state.pauseTicks = 0;
+    for (let i = 0; i < 30 && state.points.left === 0; i++) step(state, {});
+    assert.equal(state.points.left, 1, 'the eliminated paddle cannot return the ball');
+    assert.equal(b.energy, 0, 'energy never drops below zero');
+    assert.equal(state.phase, 'matchOver', 'a 1v1 paddle at zero loses the match');
+    assert.equal(state.winner, 'left');
+  }
+
+  // Energy survives the end of a set.
+  {
+    const state = createGameState(['a', 'b'], ['c', 'd']);
+    const d = byId(state, 'd');
+    byId(state, 'a').energy = 1;
+    byId(state, 'c').energy = 2;
+    state.points.left = SET_POINTS - 1;
+    d.y = 80;
+    state.responder = 'd';
+    state.ball.kind = 'normal';
+    state.ball.x = paddleX('right', d.column) - BALL_RADIUS - 2;
+    state.ball.y = COURT_HEIGHT / 2;
+    state.ball.vx = 400;
+    state.ball.vy = 0;
+    state.pauseTicks = 0;
+    for (let i = 0; i < 40 && state.points.left < SET_POINTS; i++) step(state, {});
+    assert.equal(state.sets.left, 1);
+    assert.equal(state.phase, 'setOver');
+    for (let i = 0; i < SET_PAUSE_TICKS; i++) step(state, {});
+    assert.equal(state.phase, 'playing', 'the next set starts');
+    assert.equal(state.points.left, 0);
+    assert.equal(byId(state, 'a').energy, 1, 'energy is not reset between sets');
+    assert.equal(byId(state, 'c').energy, 2, 'energy is not reset between sets');
+    assert.equal(d.energy, 2, 'the set-winning miss still costs energy');
+  }
+
+  // Losing the last living paddle on a side loses the whole match.
+  {
+    const state = createGameState(['a', 'b'], ['c', 'd']);
+    const c = byId(state, 'c');
+    const d = byId(state, 'd');
+    c.energy = 1;
+    d.energy = 1;
+    const missRight = (responderId: string) => {
+      const responder = byId(state, responderId);
+      const other = byId(state, responderId === 'c' ? 'd' : 'c');
+      responder.y = 80;
+      other.y = COURT_HEIGHT / 2;
+      state.responder = responderId;
+      state.ball.kind = 'normal';
+      state.ball.color = responder.color;
+      state.ball.x = paddleX('right', d.column) - BALL_RADIUS - 2;
+      state.ball.y = COURT_HEIGHT / 2;
+      state.ball.vx = 400;
+      state.ball.vy = 0;
+      state.pauseTicks = 0;
+    };
+
+    missRight('c');
+    for (let i = 0; i < 40 && state.points.left < 1; i++) step(state, {});
+    assert.equal(c.energy, 0, 'the first paddle is eliminated');
+    assert.equal(state.phase, 'playing', 'the side still has a living paddle');
+
+    missRight('d');
+    for (let i = 0; i < 40 && state.points.left < 2; i++) step(state, {});
+    assert.equal(d.energy, 0, 'the second paddle is eliminated');
+    assert.equal(state.phase, 'matchOver', 'no living paddle loses the match');
+    assert.equal(state.winner, 'left');
+    assert.equal(state.sets.left, 0, 'elimination ends the match before the set score matters');
+    assert.equal(state.points.left, 2, 'the point that caused the last elimination counts');
+  }
+
+  // A demon touch can also cause the final elimination.
+  {
+    const state = createGameState(['a'], ['b']);
+    const b = byId(state, 'b');
+    b.energy = 1;
+    state.responder = null;
+    state.ball.kind = 'demon';
+    state.ball.color = DEMON_COLOR;
+    state.ball.x = paddleX('right', b.column) - BALL_RADIUS - 1;
+    state.ball.y = b.y;
+    state.ball.vx = 400;
+    state.ball.vy = 0;
+    state.pauseTicks = 0;
+    step(state, {});
+    assert.equal(b.energy, 0);
+    assert.equal(state.points.left, 1);
+    assert.equal(state.phase, 'matchOver', 'the demon elimination ends the match');
+    assert.equal(state.winner, 'left');
+  }
+
+  console.log('ok: energy, elimination and collective bonus');
 }
 
 console.log('all simulation checks passed');

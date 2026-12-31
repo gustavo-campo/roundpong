@@ -357,6 +357,32 @@ button:disabled {
   font-variant-numeric: tabular-nums;
 }
 
+.hud-player {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  white-space: nowrap;
+}
+
+.energy-dots {
+  display: inline-flex;
+  gap: 3px;
+}
+
+.energy-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 999px;
+  border: 1px solid transparent;
+  background: transparent;
+  opacity: 0.25;
+  flex: none;
+}
+
+.energy-dot.on {
+  opacity: 1;
+}
+
 /* The game screen fills the viewport at 100% width (no scroll, no side bands). */
 body:has(#game:not(.hidden)) {
   overflow: hidden;
