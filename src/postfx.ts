@@ -231,8 +231,7 @@ const FRAG = `
       }
     }
 
-    // "Start!" overlay at match start: noise-band fill brightened by a white
-    // layer (halo + fill lightened toward white), near-black stroke outline.
+    // "Start!" overlay at match start: solid pure-white fill, near-black stroke outline.
     float tAlpha = textAlphaAt(u_startElapsed);
     if (tAlpha > 0.001) {
       vec2 center = vec2(COURT.x * 0.5, COURT.y * 0.44);
@@ -253,7 +252,7 @@ const FRAG = `
         col = mix(col, vec3(1.0), glow * tAlpha * 0.30);
         vec4 tx = texture2D(u_textTex, tuv);
         float fill = step(0.35, dot(tx.rgb, vec3(0.3333333)));
-        vec3 fillCol = mix(noiseBandColor(p), vec3(1.0), 0.28);
+        vec3 fillCol = vec3(1.0);
         vec3 textCol = mix(vec3(0.03, 0.02, 0.08), fillCol, fill);
         col = mix(col, textCol, smoothstep(0.03, 0.40, tx.a) * tAlpha);
       }
