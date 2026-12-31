@@ -401,6 +401,15 @@ function showScorePops(points: { left: number; right: number }, phase: Phase): v
   if (lastScorePopPoints && lastScorePopPoints.left === points.left && lastScorePopPoints.right === points.right) {
     return;
   }
+  // A fresh match or set starts at 0-0: never pop the zeros or stale numbers.
+  if (points.left === 0 && points.right === 0) {
+    lastScorePopPoints = { left: 0, right: 0 };
+    scorePopLeft.className = 'score-pop left';
+    scorePopLeft.textContent = '';
+    scorePopRight.className = 'score-pop right';
+    scorePopRight.textContent = '';
+    return;
+  }
   const prevPoints = lastScorePopPoints;
   lastScorePopPoints = { left: points.left, right: points.right };
   if (!prevPoints) return;
@@ -1109,6 +1118,12 @@ let tickClockOffset: number | null = null;
 function resetSnapshots(): void {
   snapshots.length = 0;
   lastScorePopPoints = null;
+  scorePopLeft.className = 'score-pop left';
+  scorePopLeft.textContent = '';
+  scorePopRight.className = 'score-pop right';
+  scorePopRight.textContent = '';
+  setText(scoreEl, 'Sets 0 - 0 | Points 0 - 0');
+  setText(gameStatus, '');
   lastBallKind = null;
   hudNamesSignature = '';
   prevEnergies.clear();
