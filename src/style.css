@@ -744,6 +744,7 @@ body:has(#game:not(.hidden)) {
 
 /* Visible host actions when the match ends. */
 .match-actions,
+.elimination-actions {
   position: absolute;
   left: 50%;
   bottom: 64px;
@@ -754,16 +755,19 @@ body:has(#game:not(.hidden)) {
 }
 
 .match-actions button,
+.elimination-actions button {
   font-size: clamp(0.62rem, 1.6vw, 0.8rem);
   white-space: nowrap;
 }
 
 .match-actions .secondary,
+.elimination-actions .secondary {
   background: #1e293b;
   border: 1px solid #334155;
 }
 
 .match-actions .secondary:hover,
+.elimination-actions .secondary:hover {
   background: #24344d;
 }
 

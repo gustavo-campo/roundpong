@@ -95,6 +95,9 @@ const againBtn = el<HTMLButtonElement>('again');
 const matchActionsEl = el<HTMLElement>('match-actions');
 const rematchBtn = el<HTMLButtonElement>('rematch');
 const matchLobbyBtn = el<HTMLButtonElement>('match-lobby');
+const eliminationActionsEl = el<HTMLElement>('elimination-actions');
+const keepWatchingBtn = el<HTMLButtonElement>('keep-watching');
+const eliminationLobbyBtn = el<HTMLButtonElement>('elimination-lobby');
 const settingsBtn = el<HTMLButtonElement>('settings-btn');
 const settingsMenu = el<HTMLElement>('settings-menu');
 const quitToMenuBtn = el<HTMLButtonElement>('quit-to-menu');
@@ -130,6 +133,10 @@ let hudNamesSignature = '';
 const prevEnergies = new Map<string, number>();
 /** Phase seen by the previous result announcement; null until the first snapshot. */
 let lastResultPhase: Phase | null = null;
+/** True while the local player's own elimination GAME OVER is on screen. */
+let personalGameOver = false;
+/** True after an eliminated non-host leaves the match view to watch from the lobby. */
+let spectatorLobby = false;
 
 /** Previous snapshot data used to detect sound events (hits, zones, phases). */
 interface PrevSoundState {
@@ -267,7 +274,7 @@ function handleServerMessage(msg: ServerMessage): void {
       state = msg.state;
       pushSnapshot(msg.state);
       reconcilePrediction(msg.state);
-      if (screen !== 'game') showScreen('game');
+      if (screen !== 'game' && !spectatorLobby) showScreen('game');
       updateHud();
       // Re-check the touch direction as the paddle moves toward the finger.
       pushInput();
@@ -481,8 +488,12 @@ function updateResultAnnounce(s: GameState): void {
   const mySide = myPlayer()?.side;
   if (!mySide) return;
   if (s.phase === 'matchOver') {
+    personalGameOver = false;
+    eliminationActionsEl.classList.add('hidden');
     showResultAnnounce(s.winner === mySide ? 'win' : 'gameover', 'match');
   } else if (s.phase === 'setOver' && s.setWinner === mySide) {
+    personalGameOver = false;
+    eliminationActionsEl.classList.add('hidden');
     showResultAnnounce('win', 'set');
   }
 }
@@ -521,7 +532,16 @@ function updateEnergyEvents(s: GameState): void {
   if (gained) playSound('energyGain');
   // An elimination that ends the match is covered by the general notice.
   if (s.phase === 'matchOver') return;
-  for (const paddle of eliminated) showPlayerAnnounce(paddle);
+  for (const paddle of eliminated) {
+    if (paddle.playerId === playerId) {
+      // Your own elimination gets the main GAME OVER, only on your screen.
+      personalGameOver = true;
+      showResultAnnounce('gameover', 'match');
+      eliminationActionsEl.classList.remove('hidden');
+    } else {
+      showPlayerAnnounce(paddle);
+    }
+  }
 }
 
 /** Detect gameplay sound events by comparing consecutive HUD snapshots. */
@@ -1128,6 +1148,9 @@ function resetSnapshots(): void {
   hudNamesSignature = '';
   prevEnergies.clear();
   lastResultPhase = null;
+  personalGameOver = false;
+  spectatorLobby = false;
+  eliminationActionsEl.classList.add('hidden');
   resultAnnounce.className = 'result-announce';
   resultAnnounce.textContent = '';
   playerAnnounce.className = 'player-announce';
@@ -1819,6 +1842,32 @@ rematchBtn.addEventListener('click', () => {
   }
 });
 
+keepWatchingBtn.addEventListener('click', () => {
+  if (!personalGameOver) return;
+  personalGameOver = false;
+  eliminationActionsEl.classList.add('hidden');
+  resultAnnounce.className = 'result-announce';
+  resultAnnounce.textContent = '';
+});
+
+eliminationLobbyBtn.addEventListener('click', () => {
+  if (!personalGameOver) return;
+  personalGameOver = false;
+  eliminationActionsEl.classList.add('hidden');
+  resultAnnounce.className = 'result-announce';
+  resultAnnounce.textContent = '';
+  if (singleMode) {
+    singleBackToLobby();
+  } else if (myPlayer()?.isHost) {
+    send({ type: 'backToLobby' });
+  } else {
+    // Stay in the room as a spectator (the eliminated paddle no longer plays)
+    // and wait in the lobby while the match continues without us.
+    spectatorLobby = true;
+    resetInput();
+    renderLobby();
+    showScreen('lobby');
+  }
 });
 
 botsBtn.addEventListener('click', () => {
