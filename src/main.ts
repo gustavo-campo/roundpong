@@ -92,6 +92,9 @@ const scoreEl = el<HTMLElement>('score');
 const gameStatus = el<HTMLParagraphElement>('game-status');
 const gameError = el<HTMLParagraphElement>('game-error');
 const againBtn = el<HTMLButtonElement>('again');
+const matchActionsEl = el<HTMLElement>('match-actions');
+const rematchBtn = el<HTMLButtonElement>('rematch');
+const matchLobbyBtn = el<HTMLButtonElement>('match-lobby');
 const settingsBtn = el<HTMLButtonElement>('settings-btn');
 const settingsMenu = el<HTMLElement>('settings-menu');
 const quitToMenuBtn = el<HTMLButtonElement>('quit-to-menu');
@@ -259,6 +262,8 @@ function handleServerMessage(msg: ServerMessage): void {
       return;
 
     case 'state':
+      // A lower tick means a fresh match (rematch): drop the old match's HUD state.
+      if (state && msg.state.tick < state.tick) resetSnapshots();
       state = msg.state;
       pushSnapshot(msg.state);
       reconcilePrediction(msg.state);
@@ -457,7 +462,13 @@ function updateResultAnnounce(s: GameState): void {
     return;
   }
   if (s.phase === lastResultPhase) return;
+  const prevPhase = lastResultPhase;
   lastResultPhase = s.phase;
+  if (prevPhase === 'matchOver' && s.phase === 'playing') {
+    resultAnnounce.className = 'result-announce';
+    resultAnnounce.textContent = '';
+    return;
+  }
   const mySide = myPlayer()?.side;
   if (!mySide) return;
   if (s.phase === 'matchOver') {
@@ -633,12 +644,13 @@ function updateHud(): void {
   // The host can end the match at any time, or go back to the lobby after it.
   againBtn.classList.toggle('hidden', !isHost);
   setText(againBtn, s.phase === 'matchOver' ? 'Back to lobby' : 'End match');
+  matchActionsEl.classList.toggle('hidden', !(s.phase === 'matchOver' && isHost));
   if (s.phase === 'matchOver') {
     const winners = s.winner === 'left' ? left : right;
     setText(
       gameStatus,
       `${winners.join(', ') || s.winner} wins the match!` +
-        (isHost ? ' Press Back to lobby for a new match.' : ' Waiting for the host.'),
+        (isHost ? ' Press Rematch to play again, or Back to lobby.' : ' Waiting for the host.'),
     );
   } else if (s.phase === 'setOver') {
     const winners = s.setWinner === 'left' ? left : right;
@@ -1004,6 +1016,13 @@ function singleStart(): void {
   showScreen('game');
   updateHud();
   startSingleLoop();
+}
+
+function singleRematch(): void {
+  if (!singleState || singleState.phase !== 'matchOver') return;
+  stopSingleLoop();
+  singleResetMatch();
+  singleStart();
 }
 
 function singleBackToLobby(): void {
@@ -1764,13 +1783,27 @@ startBtn.addEventListener('click', () => {
   }
 });
 
-againBtn.addEventListener('click', () => {
+function goBackToLobby(): void {
   closeSettingsMenu();
   if (singleMode) {
     singleBackToLobby();
   } else {
     send({ type: 'backToLobby' });
   }
+}
+
+againBtn.addEventListener('click', goBackToLobby);
+matchLobbyBtn.addEventListener('click', goBackToLobby);
+
+rematchBtn.addEventListener('click', () => {
+  closeSettingsMenu();
+  if (singleMode) {
+    singleRematch();
+  } else {
+    send({ type: 'rematch' });
+  }
+});
+
 });
 
 botsBtn.addEventListener('click', () => {

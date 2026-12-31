@@ -202,6 +202,21 @@ function removeBot(room: Room, playerId: string): boolean {
   return true;
 }
 
+/** Start a fresh match with the room's current players and sides. Caller validates permissions and phase. */
+function startMatch(room: Room): boolean {
+  const left = sideIds(room, 'left');
+  const right = sideIds(room, 'right');
+  if (left.length === 0 || right.length === 0) return false;
+  room.inputs = {};
+  room.tickCount = 0;
+  const colors: Record<string, string> = {};
+  for (const p of room.players.values()) colors[p.id] = p.color;
+  room.state = createGameState(left, right, colors);
+  for (const p of room.players.values()) p.ready = false;
+  broadcastRoom(room);
+  broadcastRoomList();
+  broadcast(room, { type: 'state', state: room.state });
+  return true;
 }
 
 function resetMatch(room: Room): void {
@@ -419,21 +434,27 @@ function handleMessage(ws: WebSocket, msg: ClientMessage): void {
         sendError(ws, 'The match already started.');
         return;
       }
-      const left = sideIds(room, 'left');
-      const right = sideIds(room, 'right');
-      if (left.length === 0 || right.length === 0) {
+      if (!startMatch(room)) {
         sendError(ws, 'Both groups need at least one player.');
+      }
+      return;
+    }
+
+    case 'rematch': {
+      const entry = membership.get(ws);
+      if (!entry) return;
+      const { room, player } = entry;
+      if (player.id !== room.hostId) {
+        sendError(ws, 'Only the host can rematch.');
         return;
       }
-      room.inputs = {};
-      room.tickCount = 0;
-      const colors: Record<string, string> = {};
-      for (const p of room.players.values()) colors[p.id] = p.color;
-      room.state = createGameState(left, right, colors);
-      for (const p of room.players.values()) p.ready = false;
-      broadcastRoom(room);
-      broadcastRoomList();
-      broadcast(room, { type: 'state', state: room.state });
+      if (!room.state || room.state.phase !== 'matchOver') {
+        sendError(ws, 'Rematch is only available after a match ends.');
+        return;
+      }
+      if (!startMatch(room)) {
+        sendError(ws, 'Both groups need at least one player.');
+      }
       return;
     }
 

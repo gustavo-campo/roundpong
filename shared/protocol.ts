@@ -34,6 +34,7 @@ export type ClientMessage =
   | { type: 'movePlayer'; playerId: string; side: Side }
   | { type: 'removeBot'; playerId: string }
   | { type: 'start' }
+  | { type: 'rematch' }
   | { type: 'setBots'; count: number }
   | { type: 'backToLobby' }
   | { type: 'leaveRoom' }

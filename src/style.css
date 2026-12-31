@@ -742,6 +742,31 @@ body:has(#game:not(.hidden)) {
   }
 }
 
+/* Visible host actions when the match ends. */
+.match-actions,
+  position: absolute;
+  left: 50%;
+  bottom: 64px;
+  transform: translateX(-50%);
+  display: flex;
+  gap: 10px;
+  z-index: 31;
+}
+
+.match-actions button,
+  font-size: clamp(0.62rem, 1.6vw, 0.8rem);
+  white-space: nowrap;
+}
+
+.match-actions .secondary,
+  background: #1e293b;
+  border: 1px solid #334155;
+}
+
+.match-actions .secondary:hover,
+  background: #24344d;
+}
+
 .settings-wrap {
   position: absolute;
   top: 10px;
