@@ -1440,10 +1440,19 @@ multiBtn.addEventListener('click', () => {
 // the caret, and keys light up when the matching physical key is pressed.
 const keyButtons = new Map<string, HTMLButtonElement>();
 
+// The username is kept uppercase, whether typed, pasted or tapped.
+nameInput.addEventListener('input', () => {
+  const upper = nameInput.value.toUpperCase();
+  if (upper === nameInput.value) return;
+  const caret = nameInput.selectionStart;
+  nameInput.value = upper;
+  if (caret !== null) nameInput.setSelectionRange(caret, caret);
+});
+
 function insertIntoName(text: string): void {
   const start = nameInput.selectionStart ?? nameInput.value.length;
   const end = nameInput.selectionEnd ?? start;
-  const next = (nameInput.value.slice(0, start) + text + nameInput.value.slice(end)).slice(0, 20);
+  const next = (nameInput.value.slice(0, start) + text + nameInput.value.slice(end)).toUpperCase().slice(0, 20);
   nameInput.value = next;
   const caret = Math.min(start + text.length, next.length);
   nameInput.focus();
@@ -1485,7 +1494,7 @@ function makeArcadeKey(label: string, dataKey: string, wide = false): HTMLButton
 {
   const rows: Array<Array<[string, string, boolean]>> = [
     [...'1234567890'].map((c) => [c, c, false] as [string, string, boolean]),
-    [...'QWERTYUIOP'].map((c) => [c, c, false] as [string, string, boolean]),
+    [...'QWERTYUIOPÑ'].map((c) => [c, c, false] as [string, string, boolean]),
     [...'ASDFGHJKL'].map((c) => [c, c, false] as [string, string, boolean]),
     [...'ZXCVBNM'].map((c) => [c, c, false] as [string, string, boolean]),
   ];
