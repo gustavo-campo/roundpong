@@ -58,6 +58,7 @@ const lobbyEl = el<HTMLElement>('lobby');
 const gameEl = el<HTMLElement>('game');
 
 const nameInput = el<HTMLInputElement>('name');
+nameInput.focus({ preventScroll: true });
 const arcadeKeyboard = el<HTMLElement>('arcade-keyboard');
 const codeInput = el<HTMLInputElement>('code');
 const singleBtn = el<HTMLButtonElement>('single');
