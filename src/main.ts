@@ -308,6 +308,8 @@ function renderLobby(): void {
   if (roomCodeRow) roomCodeRow.classList.toggle('hidden', singleMode);
   leftList.replaceChildren();
   rightList.replaceChildren();
+  const me = myPlayer();
+  const isHost = Boolean(me?.isHost);
 
   for (const player of room.players) {
     const li = document.createElement('li');
@@ -326,14 +328,42 @@ function renderLobby(): void {
     if (player.isBot) parts.push('AI');
     else if (player.ready) parts.push('ready');
     tags.textContent = parts.join(' · ');
-    li.append(name, tags);
+    const meta = document.createElement('span');
+    meta.className = 'player-right';
+    meta.append(tags);
+    const canMove = isHost || player.id === playerId;
+    if (canMove || (isHost && player.isBot)) {
+      const controls = document.createElement('span');
+      controls.className = 'player-controls';
+      if (canMove) {
+        const destination: Side = player.side === 'left' ? 'right' : 'left';
+        const moveBtn = document.createElement('button');
+        moveBtn.type = 'button';
+        moveBtn.className = 'icon-btn move-btn';
+        moveBtn.textContent = player.side === 'left' ? '>' : '<';
+        moveBtn.setAttribute('aria-label', `Move ${player.name} to the ${destination} group`);
+        moveBtn.title = `Move to the ${destination} group`;
+        moveBtn.addEventListener('click', () => movePlayer(player.id, destination));
+        controls.append(moveBtn);
+      }
+      if (isHost && player.isBot) {
+        const removeBtn = document.createElement('button');
+        removeBtn.type = 'button';
+        removeBtn.className = 'icon-btn remove-btn';
+        removeBtn.textContent = 'X';
+        removeBtn.setAttribute('aria-label', `Remove ${player.name}`);
+        removeBtn.title = `Remove ${player.name}`;
+        removeBtn.addEventListener('click', () => removeBotPlayer(player.id));
+        controls.append(removeBtn);
+      }
+      meta.append(controls);
+    }
+    li.append(name, meta);
     (player.side === 'left' ? leftList : rightList).append(li);
   }
 
-  const me = myPlayer();
   const left = room.players.filter((p) => p.side === 'left');
   const right = room.players.filter((p) => p.side === 'right');
-  const isHost = Boolean(me?.isHost);
 
   readyBtn.textContent = me?.ready ? 'Cancel ready' : 'Ready';
   readyBtn.disabled = !me;
@@ -346,13 +376,17 @@ function renderLobby(): void {
     botsInput.value = String(room.players.filter((p) => p.isBot).length);
   }
 
-  if (isHost) {
+  if (left.length === 0 || right.length === 0) {
+    lobbyStatus.textContent = isHost
+      ? 'Both groups need at least one player. Use the arrows to move a player, or add AI players.'
+      : 'Both groups need at least one player. Waiting for the host.';
+  } else if (isHost) {
     lobbyStatus.textContent =
-      'You are the host. Players are split between both sides automatically. Add AI players to test alone, then press Start match.';
+      'You are the host. Use the arrows to move players between groups and X to remove an AI player, then press Start match.';
   } else {
     const host = room.players.find((p) => p.isHost);
     lobbyStatus.textContent = host
-      ? `Waiting for ${host.name} to start the match.`
+      ? `Waiting for ${host.name} to start the match. Use the arrow on your row to change group.`
       : 'Waiting for the host.';
   }
 }
@@ -818,17 +852,49 @@ function singleRoomView(): RoomView {
   };
 }
 
-function singleRebalance(): void {
+/** Side with fewer local players, used as the default for a newly added bot. */
+function singleSmallerSide(): Side {
+  const left = singlePlayers.filter((p) => p.side === 'left').length;
+  const right = singlePlayers.filter((p) => p.side === 'right').length;
+  return right < left ? 'right' : 'left';
+}
+
+function singleMovePlayer(targetId: string, side: Side): void {
   if (singleState !== null) return;
-  let index = 0;
-  for (const p of singlePlayers) {
-    const side: Side = index % 2 === 0 ? 'left' : 'right';
-    if (p.side !== side) {
-      p.side = side;
-      p.ready = false;
-    }
-    index++;
+  const index = singlePlayers.findIndex((p) => p.id === targetId);
+  if (index < 0) return;
+  const [target] = singlePlayers.splice(index, 1);
+  if (target.side === side) {
+    singlePlayers.splice(index, 0, target);
+    return;
   }
+  target.side = side;
+  target.ready = false;
+  singlePlayers.push(target);
+  room = singleRoomView();
+  renderLobby();
+}
+
+function singleRemoveBot(targetId: string): void {
+  if (singleState !== null) return;
+  const index = singlePlayers.findIndex((p) => p.id === targetId);
+  if (index < 0 || !singlePlayers[index].isBot) return;
+  singlePlayers.splice(index, 1);
+  delete singleInputs[targetId];
+  room = singleRoomView();
+  renderLobby();
+}
+
+/** Move a player to a side: locally in single player, through the server otherwise. */
+function movePlayer(targetId: string, side: Side): void {
+  if (singleMode) singleMovePlayer(targetId, side);
+  else send({ type: 'movePlayer', playerId: targetId, side });
+}
+
+/** Remove one AI player: locally in single player, through the server otherwise. */
+function removeBotPlayer(targetId: string): void {
+  if (singleMode) singleRemoveBot(targetId);
+  else send({ type: 'removeBot', playerId: targetId });
 }
 
 function singleResetMatch(): void {
@@ -860,7 +926,7 @@ function singleSetBots(count: number): void {
       singlePlayers.push({
         id: `bot-${crypto.randomUUID()}`,
         name,
-        side: 'left',
+        side: singleSmallerSide(),
         color: playerColor(singleColorCounter++),
         ready: true,
         isHost: false,
@@ -868,7 +934,6 @@ function singleSetBots(count: number): void {
       });
     }
   }
-  singleRebalance();
   room = singleRoomView();
   renderLobby();
 }

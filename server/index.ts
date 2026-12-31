@@ -171,18 +171,37 @@ function sideIds(room: Room, side: Side): string[] {
     .map((p) => p.id);
 }
 
-/** Split the room between both sides automatically, in join order. */
-function rebalance(room: Room): void {
-  if (room.state !== null) return;
-  let index = 0;
+/** Side with fewer players, used only as the default for a newly joined player or bot. */
+function smallerSide(room: Room): Side {
+  let left = 0;
+  let right = 0;
   for (const player of room.players.values()) {
-    const side: Side = index % 2 === 0 ? 'left' : 'right';
-    if (player.side !== side) {
-      player.side = side;
-      player.ready = false;
-    }
-    index++;
+    if (player.side === 'left') left++;
+    else right++;
   }
+  return right < left ? 'right' : 'left';
+}
+
+/** Move a player to a side, appending them at the end of that side's order. */
+function movePlayer(room: Room, playerId: string, side: Side): boolean {
+  const target = room.players.get(playerId);
+  if (!target || target.side === side) return false;
+  target.side = side;
+  target.ready = false;
+  room.players.delete(playerId);
+  room.players.set(playerId, target);
+  return true;
+}
+
+/** Remove one AI player from the room. */
+function removeBot(room: Room, playerId: string): boolean {
+  const bot = room.players.get(playerId);
+  if (!bot || !bot.isBot) return false;
+  room.players.delete(playerId);
+  delete room.inputs[playerId];
+  return true;
+}
+
 }
 
 function resetMatch(room: Room): void {
@@ -218,7 +237,6 @@ function removePlayer(ws: WebSocket): void {
     // A player left during a match: abort the match and return to the lobby.
     resetMatch(room);
   }
-  rebalance(room);
   broadcastRoom(room);
   broadcastRoomList();
 }
@@ -251,7 +269,7 @@ function setBots(room: Room, count: number): void {
       room.players.set(id, {
         id,
         name,
-        side: 'left',
+        side: smallerSide(room),
         color: playerColor(room.colorCounter++),
         ready: true,
         isBot: true,
@@ -259,7 +277,6 @@ function setBots(room: Room, count: number): void {
       });
     }
   }
-  rebalance(room);
   broadcastRoom(room);
   broadcastRoomList();
 }
@@ -268,7 +285,7 @@ function joinRoom(ws: WebSocket, room: Room, name: string): void {
   const player: Player = {
     id: randomUUID(),
     name,
-    side: 'left',
+    side: smallerSide(room),
     color: playerColor(room.colorCounter++),
     ready: false,
     isBot: false,
@@ -277,7 +294,6 @@ function joinRoom(ws: WebSocket, room: Room, name: string): void {
   if (!room.hostId) room.hostId = player.id;
   room.players.set(player.id, player);
   membership.set(ws, { room, player });
-  rebalance(room);
   send(ws, {
     type: 'joined',
     playerId: player.id,
@@ -350,6 +366,44 @@ function handleMessage(ws: WebSocket, msg: ClientMessage): void {
       if (room.state !== null) return;
       player.ready = Boolean(msg.ready);
       broadcastRoom(room);
+      return;
+    }
+
+    case 'movePlayer': {
+      const entry = membership.get(ws);
+      if (!entry) return;
+      const { room, player } = entry;
+      if (room.state !== null) {
+        sendError(ws, 'Players can only move before the match starts.');
+        return;
+      }
+      if (msg.side !== 'left' && msg.side !== 'right') return;
+      if (typeof msg.playerId !== 'string' || !room.players.has(msg.playerId)) return;
+      if (player.id !== room.hostId && msg.playerId !== player.id) {
+        sendError(ws, 'Only the host can move other players.');
+        return;
+      }
+      if (movePlayer(room, msg.playerId, msg.side)) broadcastRoom(room);
+      return;
+    }
+
+    case 'removeBot': {
+      const entry = membership.get(ws);
+      if (!entry) return;
+      const { room, player } = entry;
+      if (player.id !== room.hostId) {
+        sendError(ws, 'Only the host can remove AI players.');
+        return;
+      }
+      if (room.state !== null) {
+        sendError(ws, 'Cannot remove AI players during a match.');
+        return;
+      }
+      if (typeof msg.playerId !== 'string') return;
+      if (removeBot(room, msg.playerId)) {
+        broadcastRoom(room);
+        broadcastRoomList();
+      }
       return;
     }
 

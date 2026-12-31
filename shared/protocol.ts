@@ -31,6 +31,8 @@ export type ClientMessage =
   | { type: 'createRoom'; name: string }
   | { type: 'joinRoom'; code: string; name: string }
   | { type: 'ready'; ready: boolean }
+  | { type: 'movePlayer'; playerId: string; side: Side }
+  | { type: 'removeBot'; playerId: string }
   | { type: 'start' }
   | { type: 'setBots'; count: number }
   | { type: 'backToLobby' }

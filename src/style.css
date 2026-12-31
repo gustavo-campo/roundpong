@@ -334,6 +334,33 @@ button:disabled {
   color: #94a3b8;
 }
 
+.player-right {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.player-controls {
+  display: inline-flex;
+  gap: 4px;
+}
+
+.icon-btn {
+  padding: 2px 7px;
+  min-width: 26px;
+  height: 26px;
+  font-size: 0.62rem;
+  line-height: 1;
+}
+
+.icon-btn.remove-btn {
+  background: #7f1d1d;
+}
+
+.icon-btn.remove-btn:hover {
+  background: #991b1b;
+}
+
 .error {
   margin: 0;
   color: #fca5a5;
@@ -768,5 +795,14 @@ body:has(#game:not(.hidden)) {
 @media (max-width: 640px) {
   .groups {
     grid-template-columns: 1fr;
+  }
+
+  .player-name {
+    font-size: 0.62rem;
+  }
+
+  .icon-btn {
+    min-width: 22px;
+    padding: 2px 5px;
   }
 }
