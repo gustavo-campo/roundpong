@@ -600,6 +600,121 @@ body:has(#game:not(.hidden)) {
   }
 }
 
+/* General end-of-set/match notice, coloured from the local player's side. */
+.result-announce {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  z-index: 30;
+  transform: translate(-50%, -50%);
+  opacity: 0;
+  pointer-events: none;
+  font-family: var(--font-display);
+  line-height: 1;
+  white-space: nowrap;
+  text-align: center;
+  text-shadow:
+    0 6px 0 rgba(2, 6, 17, 0.9),
+    0 0 42px currentColor;
+}
+
+.result-announce.win {
+  color: #facc15;
+  font-size: clamp(64px, 14vw, 190px);
+}
+
+.result-announce.gameover {
+  color: #ef4444;
+  font-size: clamp(44px, 9vw, 128px);
+}
+
+/* A won set is announced smaller and fades before the next set starts. */
+.result-announce.set.win {
+  font-size: clamp(44px, 10vw, 130px);
+}
+
+.result-announce.match.show {
+  animation: result-in 0.45s ease-out forwards;
+}
+
+.result-announce.set.show {
+  animation: result-set 1.8s ease-out forwards;
+}
+
+@keyframes result-in {
+  from {
+    opacity: 0;
+    transform: translate(-50%, -50%) scale(0.55);
+  }
+  to {
+    opacity: 1;
+    transform: translate(-50%, -50%) scale(1);
+  }
+}
+
+@keyframes result-set {
+  0% {
+    opacity: 0;
+    transform: translate(-50%, -50%) scale(0.6);
+  }
+  18% {
+    opacity: 0.95;
+    transform: translate(-50%, -50%) scale(1);
+  }
+  72% {
+    opacity: 0.95;
+    transform: translate(-50%, -50%) scale(1);
+  }
+  100% {
+    opacity: 0;
+    transform: translate(-50%, -50%) scale(1.08);
+  }
+}
+
+/* Smaller, fainter notice when one player runs out of energy. */
+.player-announce {
+  position: absolute;
+  top: 34%;
+  z-index: 28;
+  transform: translate(-50%, -50%);
+  opacity: 0;
+  pointer-events: none;
+  max-width: 35%;
+  text-align: center;
+  font-family: var(--font-display);
+  font-size: clamp(14px, 2.8vw, 34px);
+  line-height: 1.35;
+  text-shadow:
+    0 3px 0 rgba(2, 6, 17, 0.9),
+    0 0 18px currentColor;
+}
+
+.player-announce.left { left: 14%; }
+.player-announce.right { left: 86%; }
+
+.player-announce.show {
+  animation: player-announce 2s ease-out forwards;
+}
+
+@keyframes player-announce {
+  0% {
+    opacity: 0;
+    transform: translate(-50%, -50%) scale(0.75);
+  }
+  18% {
+    opacity: 0.55;
+    transform: translate(-50%, -50%) scale(1);
+  }
+  72% {
+    opacity: 0.55;
+    transform: translate(-50%, -50%) scale(1);
+  }
+  100% {
+    opacity: 0;
+    transform: translate(-50%, -50%) scale(1.05);
+  }
+}
+
 .settings-wrap {
   position: absolute;
   top: 10px;

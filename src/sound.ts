@@ -19,6 +19,8 @@ export type SoundName =
   | 'fire'
   | 'mirror'
   | 'bonus'
+  | 'energyLose'
+  | 'energyGain'
   | 'setWin'
   | 'setLose'
   | 'matchWin'
@@ -164,6 +166,13 @@ export function playSound(name: SoundName): void {
       break;
     case 'bonus':
       [880, 1174, 1568].forEach((f, i) => tone(f, 0.08, { type: 'triangle', at: i * 0.07, volume: 0.11 }));
+      break;
+    case 'energyLose':
+      tone(220, 0.12, { slideTo: 110, volume: 0.12 });
+      noise(0.08, 0.07, 600);
+      break;
+    case 'energyGain':
+      [659, 988].forEach((f, i) => tone(f, 0.09, { type: 'sine', at: i * 0.07, volume: 0.1 }));
       break;
     case 'setWin':
       [523, 659, 784].forEach((f, i) => tone(f, 0.1, { at: i * 0.09, volume: 0.11 }));

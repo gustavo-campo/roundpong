@@ -99,6 +99,8 @@ const soundToggleBtn = el<HTMLButtonElement>('sound-toggle');
 const ballAnnounce = el<HTMLElement>('ball-announce');
 const scorePopLeft = el<HTMLElement>('score-pop-left');
 const scorePopRight = el<HTMLElement>('score-pop-right');
+const resultAnnounce = el<HTMLElement>('result-announce');
+const playerAnnounce = el<HTMLElement>('player-announce');
 const canvas = el<HTMLCanvasElement>('court');
 // Opaque court and lower composition latency.
 const ctx = canvas.getContext('2d', { alpha: false, desynchronized: true })!;
@@ -121,6 +123,10 @@ let lastScorePopPoints: { left: number; right: number } | null = null;
 let lastBallKind: BallKind | null = null;
 /** Signature of the top-bar names/energy dots, so HUD rebuilds only on change. */
 let hudNamesSignature = '';
+/** Energy by player id in the previous HUD snapshot, for gain/loss events. */
+const prevEnergies = new Map<string, number>();
+/** Phase seen by the previous result announcement; null until the first snapshot. */
+let lastResultPhase: Phase | null = null;
 
 /** Previous snapshot data used to detect sound events (hits, zones, phases). */
 interface PrevSoundState {
@@ -403,6 +409,67 @@ function showBallAnnounce(kind: BallKind): void {
   playSound(sound[kind as Exclude<BallKind, 'normal'>]);
 }
 
+/** Show the big end-of-set/match notice for the local player's side. */
+function showResultAnnounce(kind: 'win' | 'gameover', scope: 'set' | 'match'): void {
+  resultAnnounce.textContent = kind === 'win' ? 'WIN' : 'GAME OVER';
+  resultAnnounce.className = `result-announce ${kind} ${scope}`;
+  void resultAnnounce.offsetWidth; // restart the entrance animation
+  resultAnnounce.classList.add('show');
+}
+
+function updateResultAnnounce(s: GameState): void {
+  if (lastResultPhase === null) {
+    lastResultPhase = s.phase;
+    return;
+  }
+  if (s.phase === lastResultPhase) return;
+  lastResultPhase = s.phase;
+  const mySide = myPlayer()?.side;
+  if (!mySide) return;
+  if (s.phase === 'matchOver') {
+    showResultAnnounce(s.winner === mySide ? 'win' : 'gameover', 'match');
+  } else if (s.phase === 'setOver' && s.setWinner === mySide) {
+    showResultAnnounce('win', 'set');
+  }
+}
+
+/** Show a smaller GAME OVER notice for one eliminated player. */
+function showPlayerAnnounce(paddle: GameState['paddles'][number]): void {
+  const player = room?.players.find((p) => p.id === paddle.playerId);
+  playerAnnounce.textContent = `${player?.name ?? paddle.playerId} GAME OVER`;
+  playerAnnounce.className = `player-announce ${paddle.side}`;
+  playerAnnounce.style.color = paddle.color;
+  void playerAnnounce.offsetWidth; // restart the animation
+  playerAnnounce.classList.add('show');
+}
+
+/** Detect energy gains/losses between HUD snapshots (sounds, eliminations). */
+function updateEnergyEvents(s: GameState): void {
+  let lost = false;
+  let gained = false;
+  const eliminated: GameState['paddles'][number][] = [];
+  const current = new Map<string, number>();
+  for (const paddle of s.paddles) {
+    current.set(paddle.playerId, paddle.energy);
+    const prev = prevEnergies.get(paddle.playerId);
+    if (prev === undefined) continue;
+    if (paddle.energy < prev) {
+      lost = true;
+      if (prev > 0 && paddle.energy === 0) eliminated.push(paddle);
+    } else if (paddle.energy > prev) {
+      gained = true;
+    }
+  }
+  prevEnergies.clear();
+  for (const [id, energy] of current) prevEnergies.set(id, energy);
+
+  if (lost) playSound('energyLose');
+  if (gained) playSound('energyGain');
+  // An elimination that ends the match is covered by the general notice.
+  if (s.phase === 'matchOver') return;
+  for (const paddle of eliminated) showPlayerAnnounce(paddle);
+}
+
 /** Detect gameplay sound events by comparing consecutive HUD snapshots. */
 function updateSoundEvents(s: GameState): void {
   const prev = prevSoundState;
@@ -523,6 +590,8 @@ function updateHud(): void {
   );
   showScorePops(s.points, s.phase);
   showBallAnnounce(s.ball.kind);
+  updateResultAnnounce(s);
+  updateEnergyEvents(s);
   updateSoundEvents(s);
 
   const me = myPlayer();
@@ -958,6 +1027,12 @@ function resetSnapshots(): void {
   lastScorePopPoints = null;
   lastBallKind = null;
   hudNamesSignature = '';
+  prevEnergies.clear();
+  lastResultPhase = null;
+  resultAnnounce.className = 'result-announce';
+  resultAnnounce.textContent = '';
+  playerAnnounce.className = 'player-announce';
+  playerAnnounce.textContent = '';
   prevSoundState = null;
   postFx?.resetTracking();
   resetPrediction();
